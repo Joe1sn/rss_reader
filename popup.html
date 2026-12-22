@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>拾光 RSS</title>
+    <link rel="icon" type="image/png" href="assets/icons/icon32.png" />
+    <link rel="stylesheet" href="src/ui/tokens.css" />
+    <link rel="stylesheet" href="src/ui/popup.css" />
+    <script src="src/ui/theme-init.js"></script>
+    <script type="module" src="src/ui/popup.js"></script>
+  </head>
+  <body class="popup-body">
+    <div class="popup" id="popup" data-testid="popup">
+      <header class="hero">
+        <div class="hero-glow" aria-hidden="true"></div>
+        <div class="hero-arcs" aria-hidden="true"><span></span><span></span></div>
+
+        <div class="hero-top">
+          <div class="brand">
+            <img class="brand-logo" src="assets/logo-mark.svg" width="36" height="36" alt="" />
+            <div class="brand-copy">
+              <h1 class="brand-name">拾光 RSS</h1>
+              <p class="brand-tagline">把世界，收进一个安静的角落</p>
+            </div>
+          </div>
+          <div class="hero-tools">
+            <button
+              type="button"
+              class="hero-tool"
+              id="theme-btn"
+              data-testid="popup-theme-btn"
+              aria-label="切换主题"
+              title="切换主题"
+            >
+              <span class="hero-tool-icon" id="theme-icon" data-icon="monitor" data-icon-size="17"></span>
+            </button>
+            <button
+              type="button"
+              class="hero-tool"
+              id="settings-btn"
+              data-testid="popup-settings-btn"
+              aria-label="打开设置"
+              title="设置"
+            >
+              <span class="hero-tool-icon" data-icon="settings" data-icon-size="17"></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="hero-stats">
+          <div class="stat stat-unread">
+            <span class="stat-number" id="unread-count" data-testid="popup-unread-count">0</span>
+            <span class="stat-label">篇未读</span>
+          </div>
+          <span class="stat-divider" aria-hidden="true"></span>
+          <div class="stat stat-feed">
+            <span class="stat-number stat-number-sm" id="feed-count" data-testid="popup-feed-count">0</span>
+            <span class="stat-label">个订阅</span>
+          </div>
+          <button
+            type="button"
+            class="refresh-btn"
+            id="refresh-btn"
+            data-testid="popup-refresh-btn"
+            aria-label="刷新全部订阅"
+            title="刷新全部订阅"
+            aria-busy="false"
+          >
+            <span class="refresh-icon" data-icon="refresh" data-icon-size="15"></span>
+            <span class="refresh-text" id="refresh-text">刷新</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="main">
+        <section class="recent" aria-labelledby="recent-title">
+          <div class="section-head">
+            <h2 class="section-title" id="recent-title">最近未读</h2>
+            <button
+              type="button"
+              class="link-btn"
+              id="view-all-btn"
+              data-testid="popup-view-all-btn"
+              hidden
+            >
+              <span>查看全部</span>
+              <span class="link-arrow" data-icon="arrow-right" data-icon-size="12"></span>
+            </button>
+          </div>
+          <ul class="article-list" id="article-list" data-testid="popup-article-list"></ul>
+          <div class="empty" id="empty" data-testid="popup-empty" hidden></div>
+        </section>
+
+        <section class="actions" aria-label="快捷操作">
+          <button type="button" class="btn-primary" id="open-reader-btn" data-testid="open-reader-btn">
+            <span class="btn-icon" data-icon="book-open" data-icon-size="17"></span>
+            <span>打开阅读器</span>
+            <span class="btn-trailing" data-icon="arrow-right" data-icon-size="15"></span>
+          </button>
+          <div class="quick-grid">
+            <button
+              type="button"
+              class="btn-secondary"
+              id="add-feed-btn"
+              data-testid="popup-add-feed-btn"
+              title="添加新的 RSS 订阅"
+            >
+              <span class="btn-icon" data-icon="plus" data-icon-size="15"></span>
+              <span>添加订阅</span>
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              id="manage-btn"
+              data-testid="popup-manage-btn"
+              title="管理已有订阅"
+            >
+              <span class="btn-icon" data-icon="layers" data-icon-size="15"></span>
+              <span>管理订阅</span>
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              id="subscribe-tab-btn"
+              data-testid="popup-subscribe-tab-btn"
+              title="把当前标签页加入订阅"
+            >
+              <span class="btn-icon" data-icon="link" data-icon-size="15"></span>
+              <span>订阅当前页面</span>
+            </button>
+          </div>
+        </section>
+      </main>
+
+      <footer class="foot">
+        <span class="foot-status">
+          <span class="foot-icon" data-icon="clock" data-icon-size="13"></span>
+          <span id="last-refresh" data-testid="popup-last-refresh">正在加载…</span>
+        </span>
+        <span class="foot-version" id="app-version">v1.0.0</span>
+      </footer>
+
+      <div class="toast" id="toast" data-testid="popup-toast" role="status" aria-live="polite" hidden><span class="toast-icon" id="toast-icon"></span><span class="toast-text" id="toast-text"></span></div>
+    </div>
+  </body>
+</html>

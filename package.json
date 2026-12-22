@@ -1,0 +1,28 @@
+{
+  "name": "shiguang-rss",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "拾光 RSS — 一款用于管理、更新与沉浸阅读 RSS 文章的 Chrome 扩展",
+  "scripts": {
+    "vendor": "node scripts/build-vendor.mjs",
+    "test": "node scripts/run-tests.mjs",
+    "test:e2e": "node tests/e2e/run.mjs",
+    "test:all": "npm run test && npm run test:e2e",
+    "screenshots": "node tests/e2e/screenshots.mjs",
+    "package": "node scripts/package.mjs"
+  },
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "dompurify": "^3.2.6",
+    "fast-xml-parser": "^5.2.5",
+    "highlight.js": "^11.13.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.5",
+    "fake-indexeddb": "^6.0.1",
+    "fflate": "^0.8.4",
+    "jsdom": "^26.1.0",
+    "playwright-core": "^1.53.0"
+  }
+}

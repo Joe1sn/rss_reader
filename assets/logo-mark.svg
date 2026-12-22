@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="拾光 RSS">
+  <defs>
+    <linearGradient id="sg-bg" x1="8%" y1="6%" x2="92%" y2="94%">
+      <stop offset="0" stop-color="#173a2e"/>
+      <stop offset="1" stop-color="#2b6e54"/>
+    </linearGradient>
+    <linearGradient id="sg-sun" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0" stop-color="#f8c08d"/>
+      <stop offset="1" stop-color="#ec8f5a"/>
+    </linearGradient>
+  </defs>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="16.5" fill="url(#sg-bg)"/>
+  <circle cx="45.5" cy="18.5" r="5.6" fill="url(#sg-sun)"/>
+  <path d="M45.5 8.4a10.1 10.1 0 0 1 10.1 10.1" fill="none" stroke="#fff8ea" stroke-opacity=".42" stroke-width="1.6" stroke-linecap="round"/>
+  <circle cx="18.8" cy="47.2" r="4" fill="#fff8ea"/>
+  <path d="M18.8 36.2a11 11 0 0 1 11 11" fill="none" stroke="#fff8ea" stroke-width="5" stroke-linecap="round"/>
+  <path d="M18.8 27.2a20 20 0 0 1 20 20" fill="none" stroke="#fff8ea" stroke-width="5" stroke-linecap="round"/>
+</svg>

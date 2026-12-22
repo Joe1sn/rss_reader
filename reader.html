@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-theme-pref="system">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>拾光 RSS · 阅读器</title>
+  <link rel="icon" type="image/png" href="assets/icons/icon32.png">
+  <script src="src/ui/theme-init.js"></script>
+  <link rel="stylesheet" href="src/ui/tokens.css">
+  <link rel="stylesheet" href="src/ui/reader.css">
+</head>
+<body>
+  <div id="app" class="app" data-testid="reader-app">
+    <div class="sidebar-scrim" id="sidebar-scrim" aria-hidden="true"></div>
+
+    <!-- ============================== 侧栏 ============================== -->
+    <aside class="sidebar" id="sidebar" data-testid="sidebar" aria-label="订阅导航">
+      <div class="sidebar-top">
+        <div class="brand">
+          <img class="brand-logo" src="assets/logo-mark.svg" alt="" width="38" height="38">
+          <div class="brand-text">
+            <span class="brand-name">拾光 RSS</span>
+            <span class="brand-tagline">把世界，收进一个安静的角落</span>
+          </div>
+          <button type="button" class="icon-btn sidebar-close" id="sidebar-close" data-testid="sidebar-close" aria-label="关闭侧栏" title="关闭侧栏">
+            <span class="ico" data-icon="x" data-icon-size="18"></span>
+          </button>
+        </div>
+
+        <button type="button" class="btn btn-primary sidebar-add" id="add-feed-btn" data-testid="add-feed-btn">
+          <span class="ico" data-icon="plus" data-icon-size="16"></span>
+          <span>添加订阅</span>
+        </button>
+
+        <nav class="sidebar-nav" aria-label="文章视图">
+          <button type="button" class="nav-item" data-testid="nav-all" data-view="all">
+            <span class="ico" data-icon="layers" data-icon-size="17"></span>
+            <span class="nav-label">全部文章</span>
+            <span class="nav-count" data-count="all">0</span>
+          </button>
+          <button type="button" class="nav-item" data-testid="nav-unread" data-view="unread">
+            <span class="ico" data-icon="inbox" data-icon-size="17"></span>
+            <span class="nav-label">未读</span>
+            <span class="nav-count" data-count="unread">0</span>
+          </button>
+          <button type="button" class="nav-item" data-testid="nav-starred" data-view="starred">
+            <span class="ico" data-icon="star" data-icon-size="17"></span>
+            <span class="nav-label">收藏</span>
+            <span class="nav-count" data-count="starred">0</span>
+          </button>
+          <button type="button" class="nav-item" data-testid="nav-read" data-view="read">
+            <span class="ico" data-icon="check-check" data-icon-size="17"></span>
+            <span class="nav-label">已读</span>
+            <span class="nav-count" data-count="read">0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-section-head">
+        <span class="section-label">分组与订阅</span>
+        <button type="button" class="icon-btn icon-btn-sm" id="new-folder-btn" data-testid="new-folder-btn" aria-label="新建分组" title="新建分组">
+          <span class="ico" data-icon="folder-plus" data-icon-size="16"></span>
+        </button>
+      </div>
+
+      <div class="feed-tree" id="feed-tree" aria-label="分组与订阅列表"></div>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-footer-actions">
+          <button type="button" class="side-action" id="manage-feeds-btn" data-testid="manage-feeds-btn">
+            <span class="ico" data-icon="layers" data-icon-size="16"></span>
+            <span>管理订阅</span>
+          </button>
+          <button type="button" class="side-action" id="settings-btn" data-testid="settings-btn">
+            <span class="ico" data-icon="settings" data-icon-size="16"></span>
+            <span>设置</span>
+          </button>
+        </div>
+        <div class="refresh-status" id="refresh-status" data-testid="refresh-status" role="status">
+          <span class="ico status-ico" id="refresh-status-icon" data-icon="clock" data-icon-size="13"></span>
+          <span id="refresh-status-text">尚未更新</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ============================== 文章列表 ============================== -->
+    <section class="article-list-pane" id="article-list-pane" aria-label="文章列表">
+      <header class="list-header">
+        <div class="list-heading">
+          <button type="button" class="icon-btn list-menu-btn" id="sidebar-toggle" data-testid="sidebar-toggle" aria-label="打开订阅侧栏" title="打开订阅侧栏">
+            <span class="ico" data-icon="menu" data-icon-size="18"></span>
+          </button>
+          <div class="list-heading-text">
+            <h1 class="list-title" id="list-title" data-testid="list-title">全部文章</h1>
+            <p class="list-meta" id="list-meta" data-testid="list-meta">正在整理你的订阅…</p>
+          </div>
+        </div>
+        <div class="list-actions">
+          <button type="button" class="icon-btn" id="mark-all-read-btn" data-testid="mark-all-read-btn" aria-label="全部标为已读" title="全部标为已读" disabled>
+            <span class="ico" data-icon="check-check" data-icon-size="17"></span>
+          </button>
+          <button type="button" class="pill-btn" id="sort-btn" data-testid="sort-btn" aria-label="切换排序方式" title="排序：最新优先">
+            <span class="ico" data-icon="sliders" data-icon-size="14"></span>
+            <span id="sort-label">最新</span>
+          </button>
+          <button type="button" class="icon-btn" id="refresh-btn" data-testid="refresh-btn" aria-label="刷新全部订阅" title="刷新全部订阅">
+            <span class="ico" id="refresh-icon" data-icon="refresh" data-icon-size="17"></span>
+          </button>
+        </div>
+      </header>
+
+      <form class="search-row" id="search-form" role="search" autocomplete="off">
+        <div class="search-box">
+          <span class="ico search-ico" data-icon="search" data-icon-size="16"></span>
+          <input type="search" class="search-input" id="search-input" data-testid="search-input" placeholder="搜索标题、摘要、作者或订阅…" aria-label="搜索文章" spellcheck="false" autocomplete="off">
+          <button type="button" class="search-clear" id="search-clear" data-testid="search-clear" aria-label="清除搜索" title="清除搜索" hidden>
+            <span class="ico" data-icon="x" data-icon-size="14"></span>
+          </button>
+        </div>
+      </form>
+
+      <div class="list-body" id="list-body">
+        <div class="article-list" id="article-list" data-testid="article-list" role="list" aria-label="文章列表"></div>
+        <div class="list-empty" id="list-empty" data-testid="list-empty" hidden></div>
+      </div>
+    </section>
+
+    <!-- ============================== 阅读区 ============================== -->
+    <main class="reader-pane" id="reader-pane" data-testid="reader-pane" aria-label="阅读区">
+      <div class="reader-toolbar" id="reader-toolbar" role="toolbar" aria-label="阅读工具栏">
+        <button type="button" class="tool-btn back-to-list" id="back-to-list" data-testid="back-to-list" aria-label="返回文章列表" title="返回列表">
+          <span class="ico" data-icon="arrow-left" data-icon-size="17"></span>
+          <span class="toolbar-label">列表</span>
+        </button>
+        <div class="toolbar-spacer"></div>
+        <div class="toolbar-group" id="article-tools">
+          <button type="button" class="tool-btn" id="star-btn" data-testid="star-btn" aria-pressed="false" aria-label="收藏文章" title="收藏文章 (S)" hidden>
+            <span class="ico" data-icon="star" data-icon-size="16"></span>
+            <span class="toolbar-label" id="star-label">收藏</span>
+          </button>
+          <button type="button" class="tool-btn" id="read-toggle-btn" data-testid="read-toggle-btn" aria-label="标记已读状态" title="标记已读 / 未读 (M)" hidden>
+            <span class="ico" data-icon="check" data-icon-size="16"></span>
+            <span class="toolbar-label" id="read-toggle-label">标为已读</span>
+          </button>
+          <button type="button" class="tool-btn" id="fulltext-btn" data-testid="fulltext-btn" aria-label="提取全文" title="提取全文" hidden>
+            <span class="ico" id="fulltext-icon" data-icon="sparkles" data-icon-size="16"></span>
+            <span class="toolbar-label" id="fulltext-label">提取全文</span>
+          </button>
+          <button type="button" class="tool-btn" id="open-original" data-testid="open-original" aria-label="打开原文" title="打开原文 (O)" hidden>
+            <span class="ico" data-icon="external-link" data-icon-size="15"></span>
+            <span class="toolbar-label">原文</span>
+          </button>
+        </div>
+        <span class="toolbar-divider" aria-hidden="true"></span>
+        <div class="toolbar-group">
+          <button type="button" class="tool-btn tool-btn-icon" id="font-decrease" data-testid="font-decrease" aria-label="缩小字号" title="缩小字号">
+            <span class="font-glyph font-glyph-sm">A−</span>
+          </button>
+          <button type="button" class="tool-btn tool-btn-icon" id="font-increase" data-testid="font-increase" aria-label="放大字号" title="放大字号">
+            <span class="font-glyph font-glyph-lg">A+</span>
+          </button>
+          <button type="button" class="tool-btn tool-btn-icon" id="theme-toggle" data-testid="theme-toggle" aria-label="切换主题" title="切换主题">
+            <span class="ico" id="theme-toggle-icon" data-icon="monitor" data-icon-size="17"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="reader-scroll" id="reader-scroll">
+        <!-- 空状态：有订阅但未选中文章 -->
+        <div class="reader-empty" id="reader-empty" data-testid="reader-empty">
+          <div class="empty-art" aria-hidden="true">
+            <span class="empty-glow"></span>
+            <span class="empty-ring"></span>
+            <span class="empty-sun"></span>
+            <span class="empty-glyph"><span class="ico" data-icon="book-open" data-icon-size="26"></span></span>
+          </div>
+          <p class="empty-eyebrow">拾光 RSS</p>
+          <h2 class="empty-title">选一篇文章，开始阅读</h2>
+          <p class="empty-desc">从左侧挑一篇感兴趣的文章，或者按 <kbd>J</kbd> / <kbd>K</kbd> 在文章间穿行。把手机放远一点，安静地读完它。</p>
+          <div class="empty-keys" aria-label="快捷键提示">
+            <span><kbd>J</kbd> 下一篇</span>
+            <span><kbd>K</kbd> 上一篇</span>
+            <span><kbd>/</kbd> 搜索</span>
+            <span><kbd>?</kbd> 快捷键</span>
+          </div>
+        </div>
+
+        <!-- 空状态：还没有订阅（onboarding） -->
+        <section class="onboarding" id="onboarding" data-testid="onboarding" hidden>
+          <div class="onboarding-hero">
+            <div class="onboarding-art" aria-hidden="true">
+              <span class="onboarding-glow"></span>
+              <span class="onboarding-ring"></span>
+              <img class="onboarding-logo" src="assets/logo-mark.svg" alt="" width="64" height="64">
+            </div>
+            <p class="eyebrow">WELCOME · 拾光 RSS</p>
+            <h1 class="onboarding-title">把世界，<br>收进一个安静的角落</h1>
+            <p class="onboarding-desc">订阅你真正关心的声音。拾光会替你收拢 RSS、Atom 与 JSON Feed，把新文章安静地放进这里，等你有空时慢慢读。</p>
+            <div class="onboarding-actions">
+              <button type="button" class="btn btn-primary btn-lg" id="onboarding-add-btn" data-testid="onboarding-add-btn">
+                <span class="ico" data-icon="plus" data-icon-size="17"></span>
+                <span>添加第一个订阅</span>
+              </button>
+              <button type="button" class="btn btn-secondary btn-lg" id="onboarding-import-btn" data-testid="onboarding-import-btn">
+                <span class="ico" data-icon="upload" data-icon-size="16"></span>
+                <span>导入 OPML</span>
+              </button>
+            </div>
+            <p class="onboarding-note">支持 RSS 2.0 / Atom / RDF / JSON Feed · 也可粘贴网站首页地址自动发现订阅源</p>
+          </div>
+          <div class="onboarding-suggest" id="onboarding-suggest-section">
+            <div class="suggest-head">
+              <h2 class="suggest-title">不妨从这里开始</h2>
+              <p class="suggest-sub">几份值得放进阅读器的订阅，点击即可检测并添加。</p>
+            </div>
+            <div class="suggestion-grid" id="onboarding-suggestions"></div>
+          </div>
+        </section>
+
+        <!-- 文章 -->
+        <article class="article-view" id="article-view" hidden>
+          <header class="article-head">
+            <div class="article-feed" id="article-feed" data-testid="article-feed"></div>
+            <h1 class="article-title" id="article-title" data-testid="article-title"></h1>
+            <div class="article-meta">
+              <span class="article-author" id="article-author" hidden></span>
+              <span class="meta-item" id="article-date" data-testid="article-date"></span>
+              <span class="meta-dot" aria-hidden="true">·</span>
+              <span class="meta-item" id="article-reading-time" data-testid="article-reading-time"></span>
+              <span class="meta-badge" id="article-fulltext-badge" hidden>全文</span>
+            </div>
+          </header>
+          <div class="fulltext-notice" id="fulltext-notice" data-testid="fulltext-notice" role="status" hidden></div>
+          <div class="article-content" id="article-content" data-testid="article-content"></div>
+          <footer class="article-foot" id="article-foot">
+            <span class="foot-mark" aria-hidden="true"></span>
+            <span>拾光 · 读毕</span>
+            <span class="foot-mark" aria-hidden="true"></span>
+          </footer>
+        </article>
+      </div>
+    </main>
+
+    <!-- ============================== 全局浮层 ============================== -->
+    <div class="toast-region" id="toast-region" data-testid="toast-region" aria-live="polite" aria-atomic="false"></div>
+    <input type="file" id="opml-file-input" data-testid="opml-file-input" accept=".opml,.xml,text/xml,text/x-opml" hidden>
+    <div class="row-menu" id="row-menu" role="menu" hidden></div>
+
+    <!-- ============================== 添加订阅弹窗 ============================== -->
+    <div class="modal-layer" id="add-feed-modal" data-testid="add-feed-modal" hidden>
+      <div class="modal modal-add" role="dialog" aria-modal="true" aria-labelledby="add-feed-heading" tabindex="-1">
+        <header class="modal-head">
+          <div class="modal-head-text">
+            <p class="modal-eyebrow">ADD A SOURCE</p>
+            <h2 class="modal-title" id="add-feed-heading">添加订阅</h2>
+            <p class="modal-sub">粘贴 RSS / Atom / JSON Feed 地址，或直接输入网站首页，我们会自动发现订阅源。</p>
+          </div>
+          <button type="button" class="icon-btn modal-close" id="add-feed-close" data-testid="add-feed-close" data-modal-close aria-label="关闭添加订阅" title="关闭">
+            <span class="ico" data-icon="x" data-icon-size="18"></span>
+          </button>
+        </header>
+        <div class="modal-body">
+          <form class="url-form" id="add-feed-form" novalidate>
+            <div class="url-field">
+              <span class="ico url-ico" data-icon="rss" data-icon-size="17"></span>
+              <input type="text" class="url-input" id="feed-url-input" data-testid="feed-url-input" placeholder="例如 https://example.com/feed 或 https://example.com" aria-label="订阅源或网站地址" spellcheck="false" autocomplete="off" inputmode="url">
+              <button type="submit" class="btn btn-primary url-submit" id="probe-feed-btn" data-testid="probe-feed-btn">
+                <span class="ico" id="probe-icon" data-icon="search" data-icon-size="15"></span>
+                <span id="probe-label">检测订阅源</span>
+              </button>
+            </div>
+          </form>
+          <div class="form-error" id="add-feed-error" data-testid="add-feed-error" role="alert" hidden></div>
+
+          <section class="candidates" id="feed-candidates" data-testid="feed-candidates" hidden>
+            <div class="subhead">
+              <h3>发现多个订阅源</h3>
+              <p>这个页面提供了不止一个订阅地址，选择一个继续。</p>
+            </div>
+            <div class="candidate-list" id="candidate-list"></div>
+            <button type="button" class="link-btn" id="add-back-btn" data-testid="add-feed-back">
+              <span class="ico" data-icon="arrow-left" data-icon-size="14"></span>
+              <span>重新输入地址</span>
+            </button>
+          </section>
+
+          <section class="preview" id="feed-preview" data-testid="feed-preview" hidden>
+            <div class="preview-card">
+              <div class="preview-top">
+                <span class="feed-avatar feed-avatar-lg" id="preview-avatar"></span>
+                <div class="preview-head">
+                  <h3 class="preview-title" id="preview-title"></h3>
+                  <p class="preview-site" id="preview-site"></p>
+                </div>
+                <span class="preview-count" id="preview-count"></span>
+              </div>
+              <p class="preview-desc" id="preview-desc"></p>
+              <div class="preview-items-wrap">
+                <p class="preview-items-label">最近文章</p>
+                <ul class="preview-items" id="preview-items"></ul>
+              </div>
+            </div>
+            <button type="button" class="link-btn" id="add-back-btn-2" data-testid="add-feed-back-2">
+              <span class="ico" data-icon="arrow-left" data-icon-size="14"></span>
+              <span>换个地址</span>
+            </button>
+          </section>
+
+          <section class="add-suggest" id="add-suggestions-section">
+            <div class="subhead">
+              <h3>推荐订阅</h3>
+              <p>点击任意一项，自动填入地址并检测。</p>
+            </div>
+            <div class="suggestion-grid suggestion-grid-compact" id="add-suggestions"></div>
+          </section>
+
+          <div class="add-options" id="add-options" hidden>
+            <div class="field">
+              <label class="field-label" for="feed-folder-select">归入分组</label>
+              <div class="folder-pick">
+                <span class="select-wrap">
+                  <select class="select" id="feed-folder-select" data-testid="feed-folder-select" aria-label="选择分组"></select>
+                  <span class="ico select-ico" data-icon="chevron-down" data-icon-size="14"></span>
+                </span>
+                <button type="button" class="btn btn-secondary btn-sm" id="new-folder-inline" data-testid="new-folder-inline">
+                  <span class="ico" data-icon="folder-plus" data-icon-size="15"></span>
+                  <span>新建分组</span>
+                </button>
+              </div>
+              <div class="inline-folder" id="new-folder-inline-row" hidden>
+                <input type="text" class="input" id="new-folder-name" data-testid="new-folder-name" placeholder="分组名称，如「科技」" maxlength="30" aria-label="新分组名称" autocomplete="off">
+                <button type="button" class="btn btn-primary btn-sm" id="new-folder-create" data-testid="new-folder-create">创建</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="new-folder-cancel">取消</button>
+              </div>
+              <div class="form-error form-error-inline" id="new-folder-error" role="alert" hidden></div>
+            </div>
+          </div>
+        </div>
+        <footer class="modal-foot modal-foot-split">
+          <button type="button" class="btn btn-ghost btn-sm" id="add-modal-import-btn" data-testid="add-modal-import-btn">
+            <span class="ico" data-icon="upload" data-icon-size="15"></span>
+            <span>导入 OPML</span>
+          </button>
+          <div class="foot-actions">
+            <button type="button" class="btn btn-secondary" id="add-feed-cancel" data-testid="add-feed-cancel" data-modal-close>取消</button>
+            <button type="button" class="btn btn-primary" id="confirm-add-feed" data-testid="confirm-add-feed" disabled>
+              <span class="ico" data-icon="plus" data-icon-size="16"></span>
+              <span id="confirm-add-label">订阅</span>
+            </button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <!-- ============================== 管理订阅弹窗 ============================== -->
+    <div class="modal-layer" id="manage-feeds-modal" data-testid="manage-feeds-modal" hidden>
+      <div class="modal modal-manage" role="dialog" aria-modal="true" aria-labelledby="manage-heading" tabindex="-1">
+        <header class="modal-head">
+          <div class="modal-head-text">
+            <p class="modal-eyebrow">LIBRARY</p>
+            <h2 class="modal-title" id="manage-heading">管理订阅</h2>
+            <p class="modal-sub" id="manage-subtitle">按分组列出全部订阅。</p>
+          </div>
+          <button type="button" class="icon-btn modal-close" id="manage-modal-close" data-testid="manage-modal-close" data-modal-close aria-label="关闭管理订阅" title="关闭">
+            <span class="ico" data-icon="x" data-icon-size="18"></span>
+          </button>
+        </header>
+        <div class="modal-body manage-body">
+          <div class="manage-list" id="manage-feed-list"></div>
+          <div class="manage-empty" id="manage-empty" hidden>
+            <span class="manage-empty-art" aria-hidden="true"><span class="ico" data-icon="rss" data-icon-size="24"></span></span>
+            <h3>还没有订阅</h3>
+            <p>添加一个 RSS 订阅，或导入已有的 OPML 文件，文章就会出现在这里。</p>
+            <button type="button" class="btn btn-primary" id="manage-empty-add" data-testid="manage-empty-add">
+              <span class="ico" data-icon="plus" data-icon-size="16"></span>
+              <span>添加订阅</span>
+            </button>
+          </div>
+        </div>
+        <footer class="modal-foot modal-foot-split">
+          <div class="foot-actions foot-actions-start">
+            <button type="button" class="btn btn-primary btn-sm" id="manage-add-btn" data-testid="manage-add-btn">
+              <span class="ico" data-icon="plus" data-icon-size="15"></span>
+              <span>添加订阅</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="manage-import-btn" data-testid="manage-import-btn">
+              <span class="ico" data-icon="upload" data-icon-size="15"></span>
+              <span>导入 OPML</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="manage-export-btn" data-testid="manage-export-btn">
+              <span class="ico" data-icon="download" data-icon-size="15"></span>
+              <span>导出 OPML</span>
+            </button>
+          </div>
+          <div class="foot-actions">
+            <button type="button" class="btn btn-ghost" id="manage-done" data-modal-close>完成</button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <!-- ============================== 编辑订阅弹窗 ============================== -->
+    <div class="modal-layer" id="edit-feed-modal" data-testid="edit-feed-modal" hidden>
+      <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="edit-feed-heading" tabindex="-1">
+        <header class="modal-head">
+          <div class="modal-head-text">
+            <p class="modal-eyebrow">EDIT</p>
+            <h2 class="modal-title" id="edit-feed-heading">编辑订阅</h2>
+          </div>
+          <button type="button" class="icon-btn modal-close" id="edit-feed-close" data-testid="edit-feed-close" data-modal-close aria-label="关闭编辑订阅" title="关闭">
+            <span class="ico" data-icon="x" data-icon-size="18"></span>
+          </button>
+        </header>
+        <div class="modal-body">
+          <div class="field">
+            <label class="field-label" for="edit-feed-title">订阅标题</label>
+            <input type="text" class="input" id="edit-feed-title" data-testid="edit-feed-title" maxlength="80" autocomplete="off" placeholder="给这个订阅起个名字">
+          </div>
+          <div class="field">
+            <label class="field-label" for="edit-feed-folder">归入分组</label>
+            <span class="select-wrap">
+              <select class="select" id="edit-feed-folder" data-testid="edit-feed-folder" aria-label="选择分组"></select>
+              <span class="ico select-ico" data-icon="chevron-down" data-icon-size="14"></span>
+            </span>
+          </div>
+          <div class="field">
+            <span class="field-label">订阅地址</span>
+            <div class="readonly-url" id="edit-feed-url" data-testid="edit-feed-url"></div>
+          </div>
+          <div class="form-error" id="edit-feed-error" data-testid="edit-feed-error" role="alert" hidden></div>
+        </div>
+        <footer class="modal-foot">
+          <div class="foot-actions foot-actions-end">
+            <button type="button" class="btn btn-secondary" id="edit-feed-cancel" data-testid="edit-feed-cancel" data-modal-close>取消</button>
+            <button type="button" class="btn btn-primary" id="edit-feed-save" data-testid="edit-feed-save">保存修改</button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <!-- ============================== 确认弹窗 ============================== -->
+    <div class="modal-layer" id="confirm-modal" data-testid="confirm-modal" hidden>
+      <div class="modal modal-confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message" tabindex="-1">
+        <div class="confirm-body">
+          <span class="confirm-icon" id="confirm-icon" aria-hidden="true">
+            <span class="ico" data-icon="alert-triangle" data-icon-size="22"></span>
+          </span>
+          <h2 class="modal-title confirm-title" id="confirm-title" data-testid="confirm-title">确认操作</h2>
+          <p class="confirm-message" id="confirm-message" data-testid="confirm-message"></p>
+        </div>
+        <footer class="modal-foot modal-foot-center">
+          <button type="button" class="btn btn-secondary" id="confirm-cancel" data-testid="confirm-cancel" data-modal-close>取消</button>
+          <button type="button" class="btn btn-danger" id="confirm-ok" data-testid="confirm-ok">确认</button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- ============================== 设置弹窗 ============================== -->
+    <div class="modal-layer" id="settings-modal" data-testid="settings-modal" hidden>
+      <div class="modal modal-settings" role="dialog" aria-modal="true" aria-labelledby="settings-heading" tabindex="-1">
+        <header class="modal-head">
+          <div class="modal-head-text">
+            <p class="modal-eyebrow">PREFERENCES</p>
+            <h2 class="modal-title" id="settings-heading">设置</h2>
+            <p class="modal-sub">调整拾光的节奏与阅读体验，修改会立即生效并保存。</p>
+          </div>
+          <button type="button" class="icon-btn modal-close" id="settings-close" data-testid="settings-close" data-modal-close aria-label="关闭设置" title="关闭">
+            <span class="ico" data-icon="x" data-icon-size="18"></span>
+          </button>
+        </header>
+        <div class="modal-body settings-body">
+          <section class="settings-section">
+            <h3 class="settings-heading"><span class="ico" data-icon="sun" data-icon-size="15"></span><span>外观</span></h3>
+            <div class="setting-row">
+              <div class="setting-text">
+                <label class="setting-label" for="setting-theme">主题</label>
+                <p class="setting-desc">跟随系统，或在纸感浅色与夜读深色之间选择。</p>
+              </div>
+              <span class="select-wrap select-wrap-sm">
+                <select class="select" id="setting-theme" data-testid="setting-theme">
+                  <option value="system">跟随系统</option>
+                  <option value="light">纸感浅色</option>
+                  <option value="dark">夜读深色</option>
+                </select>
+                <span class="ico select-ico" data-icon="chevron-down" data-icon-size="14"></span>
+              </span>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3 class="settings-heading"><span class="ico" data-icon="book-open" data-icon-size="15"></span><span>阅读</span></h3>
+            <label class="setting-row setting-row-toggle" for="setting-mark-read">
+              <span class="setting-text">
+                <span class="setting-label">打开文章时自动标记已读</span>
+                <span class="setting-desc">点开一篇文章，就把它从未读里轻轻移走。</span>
+              </span>
+              <input type="checkbox" class="check" id="setting-mark-read" data-testid="setting-mark-read">
+            </label>
+            <label class="setting-row setting-row-toggle" for="setting-auto-fulltext">
+              <span class="setting-text">
+                <span class="setting-label">自动提取全文</span>
+                <span class="setting-desc">当订阅源只提供摘要时，打开文章后自动抓取原文正文。</span>
+              </span>
+              <input type="checkbox" class="check" id="setting-auto-fulltext" data-testid="setting-auto-fulltext">
+            </label>
+            <label class="setting-row setting-row-toggle" for="setting-show-images">
+              <span class="setting-text">
+                <span class="setting-label">显示文章图片</span>
+                <span class="setting-desc">关闭后阅读区只保留文字，适合专注或省流。</span>
+              </span>
+              <input type="checkbox" class="check" id="setting-show-images" data-testid="setting-show-images">
+            </label>
+            <div class="setting-row">
+              <div class="setting-text">
+                <label class="setting-label" for="setting-font-size">正文字号</label>
+                <p class="setting-desc">阅读区正文大小，15–24 px。</p>
+              </div>
+              <div class="range-wrap">
+                <input type="range" class="range" id="setting-font-size" data-testid="setting-font-size" min="15" max="24" step="1" value="18" aria-label="正文字号">
+                <span class="range-value" id="setting-font-size-value">18 px</span>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <label class="setting-label" for="setting-sort">默认排序</label>
+                <p class="setting-desc">文章列表的默认时间顺序。</p>
+              </div>
+              <span class="select-wrap select-wrap-sm">
+                <select class="select" id="setting-sort" data-testid="setting-sort">
+                  <option value="newest">最新优先</option>
+                  <option value="oldest">最早优先</option>
+                </select>
+                <span class="ico select-ico" data-icon="chevron-down" data-icon-size="14"></span>
+              </span>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3 class="settings-heading"><span class="ico" data-icon="refresh" data-icon-size="15"></span><span>更新与通知</span></h3>
+            <div class="setting-row">
+              <div class="setting-text">
+                <label class="setting-label" for="setting-refresh-interval">自动刷新间隔</label>
+                <p class="setting-desc">后台会按这个节奏安静地检查新文章。</p>
+              </div>
+              <span class="select-wrap select-wrap-sm">
+                <select class="select" id="setting-refresh-interval" data-testid="setting-refresh-interval">
+                  <option value="15">每 15 分钟</option>
+                  <option value="30">每 30 分钟</option>
+                  <option value="60">每小时</option>
+                  <option value="180">每 3 小时</option>
+                  <option value="0">仅手动刷新</option>
+                </select>
+                <span class="ico select-ico" data-icon="chevron-down" data-icon-size="14"></span>
+              </span>
+            </div>
+            <label class="setting-row setting-row-toggle" for="setting-notify">
+              <span class="setting-text">
+                <span class="setting-label">新文章系统通知</span>
+                <span class="setting-desc">后台定时刷新发现新文章时，发一条汇总通知。</span>
+              </span>
+              <input type="checkbox" class="check" id="setting-notify" data-testid="setting-notify">
+            </label>
+          </section>
+
+          <section class="settings-section">
+            <h3 class="settings-heading"><span class="ico" data-icon="layers" data-icon-size="15"></span><span>数据</span></h3>
+            <div class="setting-row">
+              <div class="setting-text">
+                <span class="setting-label">OPML 导入 / 导出</span>
+                <p class="setting-desc">从其他阅读器迁移订阅，或把拾光里的订阅带走。</p>
+              </div>
+              <div class="foot-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="settings-import-btn" data-testid="settings-import-btn">
+                  <span class="ico" data-icon="upload" data-icon-size="15"></span>
+                  <span>导入</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="settings-export-btn" data-testid="settings-export-btn">
+                  <span class="ico" data-icon="download" data-icon-size="15"></span>
+                  <span>导出</span>
+                </button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <span class="setting-label">清空全部数据</span>
+                <p class="setting-desc">删除全部订阅、文章与分组，保留阅读偏好设置。</p>
+              </div>
+              <button type="button" class="btn btn-danger-ghost btn-sm" id="settings-clear-btn" data-testid="settings-clear-btn">
+                <span class="ico" data-icon="trash" data-icon-size="15"></span>
+                <span>清空数据</span>
+              </button>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3 class="settings-heading"><span class="ico" data-icon="command" data-icon-size="15"></span><span>快捷键</span></h3>
+            <div class="shortcut-mini" id="settings-shortcuts"></div>
+          </section>
+
+          <section class="settings-section settings-about">
+            <img class="about-logo" src="assets/logo-mark.svg" alt="" width="30" height="30">
+            <div>
+              <p class="about-name">拾光 RSS <span class="about-version">v1.0.0</span></p>
+              <p class="about-desc">把世界，收进一个安静的角落。离线可用，订阅与文章只保存在你的浏览器里。</p>
+            </div>
+          </section>
+        </div>
+        <footer class="modal-foot">
+          <div class="foot-actions foot-actions-end">
+            <button type="button" class="btn btn-primary" id="settings-done" data-modal-close>完成</button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <!-- ============================== 快捷键弹窗 ============================== -->
+    <div class="modal-layer" id="shortcuts-modal" data-testid="shortcuts-modal" hidden>
+      <div class="modal modal-shortcuts" role="dialog" aria-modal="true" aria-labelledby="shortcuts-heading" tabindex="-1">
+        <header class="modal-head">
+          <div class="modal-head-text">
+            <p class="modal-eyebrow">KEYBOARD</p>
+            <h2 class="modal-title" id="shortcuts-heading">快捷键</h2>
+            <p class="modal-sub">不用离开键盘，也能安静地读完。</p>
+          </div>
+          <button type="button" class="icon-btn modal-close" id="shortcuts-close" data-testid="shortcuts-close" data-modal-close aria-label="关闭快捷键" title="关闭">
+            <span class="ico" data-icon="x" data-icon-size="18"></span>
+          </button>
+        </header>
+        <div class="modal-body">
+          <div class="shortcut-list" id="shortcuts-list"></div>
+        </div>
+        <footer class="modal-foot">
+          <div class="foot-actions foot-actions-end">
+            <button type="button" class="btn btn-primary" id="shortcuts-done" data-modal-close>知道了</button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <!-- ============================== 新建 / 重命名分组弹窗 ============================== -->
+    <div class="modal-layer" id="add-folder-modal" data-testid="add-folder-modal" hidden>
+      <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="add-folder-heading" tabindex="-1">
+        <header class="modal-head">
+          <div class="modal-head-text">
+            <p class="modal-eyebrow">FOLDER</p>
+            <h2 class="modal-title" id="add-folder-heading">新建分组</h2>
+          </div>
+          <button type="button" class="icon-btn modal-close" id="add-folder-close" data-testid="add-folder-close" data-modal-close aria-label="关闭分组弹窗" title="关闭">
+            <span class="ico" data-icon="x" data-icon-size="18"></span>
+          </button>
+        </header>
+        <div class="modal-body">
+          <div class="field">
+            <label class="field-label" for="add-folder-name">分组名称</label>
+            <input type="text" class="input" id="add-folder-name" data-testid="add-folder-name" maxlength="30" placeholder="例如：科技、设计、稍后读" autocomplete="off">
+          </div>
+          <div class="form-error" id="add-folder-error" data-testid="add-folder-error" role="alert" hidden></div>
+        </div>
+        <footer class="modal-foot">
+          <div class="foot-actions foot-actions-end">
+            <button type="button" class="btn btn-secondary" id="add-folder-cancel" data-testid="add-folder-cancel" data-modal-close>取消</button>
+            <button type="button" class="btn btn-primary" id="add-folder-save" data-testid="add-folder-save">创建分组</button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <!-- ============================== 加载骨架 ============================== -->
+    <div class="loading-skeleton" id="loading-skeleton" data-testid="loading-skeleton" role="status" aria-label="正在加载阅读器">
+      <div class="sk-sidebar">
+        <div class="sk-brand">
+          <span class="sk sk-avatar"></span>
+          <span class="sk sk-line" style="width: 96px"></span>
+        </div>
+        <span class="sk sk-btn"></span>
+        <div class="sk-nav">
+          <span class="sk sk-row"></span>
+          <span class="sk sk-row"></span>
+          <span class="sk sk-row"></span>
+          <span class="sk sk-row"></span>
+        </div>
+        <span class="sk sk-line sk-dim" style="width: 64px"></span>
+        <div class="sk-nav">
+          <span class="sk sk-row sk-dim"></span>
+          <span class="sk sk-row sk-dim"></span>
+          <span class="sk sk-row sk-dim"></span>
+        </div>
+      </div>
+      <div class="sk-list">
+        <span class="sk sk-line" style="width: 120px; height: 22px"></span>
+        <span class="sk sk-search"></span>
+        <div class="sk-cards">
+          <span class="sk sk-card"></span>
+          <span class="sk sk-card"></span>
+          <span class="sk sk-card"></span>
+          <span class="sk sk-card"></span>
+        </div>
+      </div>
+      <div class="sk-reader">
+        <span class="sk sk-line" style="width: 80px"></span>
+        <span class="sk sk-line sk-title" style="width: 72%"></span>
+        <span class="sk sk-line" style="width: 38%"></span>
+        <div class="sk-paras">
+          <span class="sk sk-line"></span>
+          <span class="sk sk-line"></span>
+          <span class="sk sk-line" style="width: 86%"></span>
+          <span class="sk sk-line" style="width: 94%"></span>
+          <span class="sk sk-line" style="width: 70%"></span>
+          <span class="sk sk-line" style="width: 90%"></span>
+          <span class="sk sk-line" style="width: 58%"></span>
+        </div>
+      </div>
+      <span class="sr-only">正在加载阅读器…</span>
+    </div>
+
+    <!-- ============================== 加载失败 ============================== -->
+    <div class="app-error" id="app-error" data-testid="app-error" role="alert" hidden>
+      <div class="app-error-card">
+        <span class="app-error-icon" aria-hidden="true"><span class="ico" data-icon="alert-triangle" data-icon-size="26"></span></span>
+        <h2>没能打开你的阅读空间</h2>
+        <p id="app-error-message">加载本地数据时出了点问题，请稍后重试。</p>
+        <button type="button" class="btn btn-primary" id="app-error-retry" data-testid="app-error-retry">重新加载</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="src/ui/reader.js"></script>
+</body>
+</html>

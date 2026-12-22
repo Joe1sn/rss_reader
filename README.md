@@ -31,6 +31,7 @@
 
 - **居中三栏布局**：深森林绿订阅侧栏在左、米白纸张阅读区居中、暖白文章列表在右；文章栏在 1440–2560px 宽度下与视口中心仅约 22px 偏移，窄屏自动切换为抽屉与全屏阅读。
 - **Pixyll 风格排版**：参考 Typora 的 Pixyll 主题——正文使用 Merriweather Light（中文宋体）与 1.8 行高、`#333` 墨色；标题使用 Lato Bold；链接为 `#463F5C` 下划线；引用为斜体 + 5px 灰边；代码块为灰字等宽 + 细实线边框；表格通栏、无底色、深色横线；正文版心 780–906px、居中排布、图片直角自然宽度，宽屏阅读更接近 Typora。
+- **代码语法高亮**：内置 highlight.js（离线打包，覆盖 JavaScript / TypeScript / Python / Bash / JSON / HTML / CSS / Go / Rust / SQL / YAML 等 21 种常用语言）；识别 `language-*` / `lang-*` 提示，没有提示时自动检测，低置信度则保持纯文本；代码块右上角显示语言标签，配色与 Pixyll 暖纸 / 深色主题分别适配。
 - **专注阅读**：约 780–906px 版心、舒适行高、代码块横向滚动、表格自适应、深浅主题。
 - **全文提取**：订阅源只提供摘要时，自动（可关闭）或手动抓取原文页面并用 Mozilla Readability 提取正文；结果缓存到本地，离线也能读；失败时回退到订阅源内容。
 - **安全净化**：所有订阅源与全文 HTML 都经过 DOMPurify 严格白名单净化，移除脚本、内联样式、事件处理器、`javascript:` 链接等，并重写相对链接 / 懒加载图片。
@@ -61,6 +62,8 @@
 | 浅色阅读 | 窄屏阅读 |
 | --- | --- |
 | ![浅色阅读](docs/screenshots/02-reader-light.png) | ![窄屏阅读](docs/screenshots/08-mobile.png) |
+
+![代码块语法高亮](docs/screenshots/09-code-highlight.png)
 
 > 截图由 `npm run screenshots` 基于本地 mock 数据与真实 Chromium 生成，不依赖外网；图片素材为内联 SVG，见 `tests/e2e/mock-media.mjs`。
 
@@ -169,7 +172,7 @@ src/
     icons.js               内联 SVG 图标
     reader.js / reader.css 阅读器交互与样式
     popup.js / popup.css   弹窗交互与样式
-vendor/                    打包后的 Readability / DOMPurify / fast-xml-parser
+vendor/                    打包后的 Readability / DOMPurify / fast-xml-parser / highlight.js
 assets/                    图标、品牌标志与 Pixyll 字体（Merriweather / Lato）
 tests/
   unit/                    Node 单元测试（解析、净化、数据库、选择器、工具）
@@ -216,9 +219,9 @@ npm run screenshots
 npm run package
 ```
 
-- **当前测试状态（2026-12-22，Chromium 145）**：单元测试 **9 个文件 / 70 项全部通过**；端到端测试 **13 个分组 / 51 项全部通过**，全程 0 条控制台错误、0 个未捕获异常、0 个本地资源失败。
-- 单元测试覆盖：工具函数、选择器、IndexedDB 数据层、RSS 2.0 / Atom / RDF / JSON Feed 解析、OPML 往返、HTML 净化（XSS / 懒加载 / 相对链接）、Readability 正文提取、全文抓取（超时 / 非 HTML / 超大响应 / 失败回退）、后台消息链路（添加订阅、刷新、ETag 304、OPML 导入导出、角标与通知）。
-- 端到端测试覆盖：首次安装欢迎页、添加订阅（直接地址 + 网站发现 + 候选 + 失败与重复）、阅读与自动标已读、`j/k` 键盘导航、收藏、搜索、筛选、排序、全部标为已读与撤销、快捷键、全文自动/手动提取与净化、刷新新增文章与 ETag 304、分组创建/重命名/删除、编辑/删除订阅、OPML 导出与导入、设置与持久化、主题/字号/图片开关、popup 全流程、三栏与窄屏布局、清空数据，以及控制台错误检查。
+- **当前测试状态（2026-12-22，Chromium 145）**：单元测试 **10 个文件 / 75 项全部通过**；端到端测试 **14 个分组 / 52 项全部通过**，全程 0 条控制台错误、0 个未捕获异常、0 个本地资源失败。
+- 单元测试覆盖：工具函数、选择器、IndexedDB 数据层、RSS 2.0 / Atom / RDF / JSON Feed 解析、OPML 往返、HTML 净化（XSS / 懒加载 / 相对链接 / 代码语言 class 白名单）、Readability 正文提取、全文抓取（超时 / 非 HTML / 超大响应 / 失败回退）、highlight.js 语法高亮与自动识别、后台消息链路（添加订阅、刷新、ETag 304、OPML 导入导出、角标与通知）。
+- 端到端测试覆盖：首次安装欢迎页、添加订阅（直接地址 + 网站发现 + 候选 + 失败与重复）、阅读与自动标已读、`j/k` 键盘导航、收藏、搜索、筛选、排序、全部标为已读与撤销、快捷键、全文自动/手动提取与净化、刷新新增文章与 ETag 304、分组创建/重命名/删除、编辑/删除订阅、OPML 导出与导入、设置与持久化、主题/字号/图片开关、popup 全流程、代码块语法高亮与语言标签、三栏与窄屏布局、清空数据，以及控制台错误检查。
 - 测试使用本地 mock 服务器，不依赖外网。测试运行需要启动 Chromium；在受限沙箱环境中需为 `npm run test:e2e` / `npm run screenshots` 授予 `danger-full-access`。
 - 截图脚本见 `tests/e2e/screenshots.mjs`；测试与 mock 媒体库见 `tests/e2e/`，单元测试见 `tests/unit/`。
 
@@ -244,6 +247,7 @@ npm run package
 
 - [Mozilla Readability](https://github.com/mozilla/readability) — 正文提取
 - [DOMPurify](https://github.com/cure53/DOMPurify) — HTML 安全净化
+- [highlight.js](https://highlightjs.org/) — 代码块语法高亮
 - [fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser) — XML / OPML 解析
 - 图标与插图均为本项目自制 / 内联 SVG
 

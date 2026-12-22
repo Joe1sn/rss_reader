@@ -7,6 +7,7 @@
 | [@mozilla/readability](https://github.com/mozilla/readability) | 0.6.0 | 从网页中提取正文，用于「提取全文」 | Apache-2.0 |
 | [DOMPurify](https://github.com/cure53/DOMPurify) | 3.5.2 | 净化订阅源与网页正文 HTML，防止 XSS | MPL-2.0 OR Apache-2.0 |
 | [fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser) | 5.12.1 | 解析 RSS / Atom / RDF / OPML XML | MIT |
+| [highlight.js](https://github.com/highlightjs/highlight.js) | 11.13.0 | 代码块语法高亮（21 种常用语言，精简打包） | BSD-3-Clause |
 
 阅读区字体（`assets/fonts/`，自 [Typora Pixyll 主题](https://github.com/typora/typora-theme-pixyll) 的字体文件复制，供离线使用）：
 

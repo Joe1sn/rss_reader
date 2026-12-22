@@ -274,7 +274,8 @@ export function sanitizeArticleHtml(html, { baseUrl = '', window: win } = {})
 
 - 使用 `vendor/purify.js`（DOMPurify）。浏览器中 `win` 可省略（默认 `globalThis.window`）；Node 测试传入 jsdom 的 `window`。
 - 严格白名单：允许 `p, br, h1-h6, ul, ol, li, blockquote, pre, code, figure, figcaption, img, a, strong, em, b, i, u, s, del, ins, mark, sub, sup, hr, table, thead, tbody, tfoot, tr, th, td, caption, dl, dt, dd, span, div, section, article, details, summary, video, audio, source, picture`；禁止 `script, style, iframe, object, embed, form, input, button, textarea, select, link, meta, base, svg, math` 等。
-- 允许属性：`href, src, alt, title, colspan, rowspan, start, reversed, datetime, cite, lang, dir, width, height, controls, poster, preload, loop, muted, playsinline` 等；**禁止 `style`、`id`、`class`、所有 `on*`、`srcset`（直接移除或重写后移除）**。
+- 允许属性：`href, src, alt, title, colspan, rowspan, start, reversed, datetime, cite, lang, dir, width, height, controls, poster, preload, loop, muted, playsinline` 等；**禁止 `style`、`id`、所有 `on*`、`srcset`（直接移除或重写后移除）**。
+- `class` 仅允许出现在 `<code>` / `<pre>` 上，且只保留匹配 `language-*` / `lang-*` 的语言提示（如 `language-javascript`），其余 class 一律剥离；供 highlight.js 识别语言，同时避免 class 注入。
 - 链接：仅允许 `http:`, `https:`, `mailto:`；`javascript:` 等一律移除；添加 `target="_blank" rel="noopener noreferrer nofollow"`。
 - 图片：仅允许 `http:`, `https:`, `data:image/...`；懒加载属性 `data-src, data-original, data-lazy-src, data-actualsrc, data-url, data-echo` 回退为 `src`；设置 `loading="lazy" decoding="async" referrerpolicy="no-referrer"`；去掉 1x1 跟踪像素（宽高 <= 1 且含 tracking 特征可移除）。
 - 去掉空段落、空链接；保留代码块文本。
@@ -359,7 +360,7 @@ export async function fetchFullText(url, { fetchImpl = fetch, timeoutMs = FULLTE
 - 阅读区：
   - 空状态：没有选中文章时显示优雅的引导（品牌/提示「选一篇文章，开始阅读」/快捷键提示）；无订阅时显示欢迎 onboarding（见下）。
   - 选中文章：显示订阅名（带颜色圆点）、标题、作者（如有）、发布日期、阅读时长、收藏按钮、已读/未读切换按钮、打开原文按钮、字号 A-/A+、主题切换按钮（浅色/深色/跟随系统循环或下拉）、返回列表按钮（窄屏）。
-  - 正文渲染：若有 `fullContentHtml` 且 `fullTextMode==='full'` 用全文；否则用 `sanitizeArticleHtml(article.contentHtml || '<p>'+escape(article.summary)+'</p>', {baseUrl: article.link})`。渲染后给图片绑定 error 处理（隐藏坏图）；给链接确保 target/rel；给代码块包裹/滚动样式（可选）。
+  - 正文渲染：若有 `fullContentHtml` 且 `fullTextMode==='full'` 用全文；否则用 `sanitizeArticleHtml(article.contentHtml || '<p>'+escape(article.summary)+'</p>', {baseUrl: article.link})`。渲染后给图片绑定 error 处理（隐藏坏图）；给链接确保 target/rel；对 `pre > code` 调用 `vendor/highlight.js` 的 `highlightElement` 做语法高亮（优先 `language-*` 提示，无提示时自动识别；自动识别置信度过低则恢复纯文本），设置 `pre[data-lang]` 显示语言标签；可对长代码块跳过自动识别。
   - 全文提取：
     - 若 `settings.autoFetchFullText` 且当前无 `fullContentHtml` 且 `contentText.length < FULLTEXT_MIN_LENGTH` 且 `article.link`：打开后自动调用 `fetchFullText(article.link)`；显示「正在提取全文…」轻量状态；成功后写入 DB（`fullContentHtml/Text/Title/Byline/FetchedAt/Error:''`），切换到全文并重渲染；失败则保留订阅源内容并显示温和提示（toast 或正文上方提示），写入 `fullContentError`，本次会话不无限重试。
     - 手动按钮：有全文缓存时显示「查看摘要 / 查看全文」切换；无缓存时显示「提取全文」（或「重新提取」）。失败时 toast 错误。

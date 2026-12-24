@@ -846,6 +846,19 @@ kbd {
   border-radius: 12px;
 }
 
+/* 侧栏分组内的「稍后阅读」快捷行 */
+.later-row .later-avatar {
+  color: var(--sidebar-accent);
+  background: color-mix(in srgb, var(--sidebar-accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sidebar-accent) 24%, transparent);
+}
+
+.later-row .later-avatar .ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .feed-title {
   flex: 1;
   min-width: 0;

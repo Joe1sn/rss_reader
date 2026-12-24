@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { startMockServer } from './mock-server.mjs';
 import { FULLTEXT_MARKERS, SEARCH_KEYWORD } from './mock-content.mjs';
+import { READ_LATER_FEED_ID, UNCATEGORIZED_ID } from '../../src/core/constants.js';
 import {
   ROOT,
   SCREENSHOT_DIR,
@@ -1892,8 +1893,276 @@ async function main() {
     assert(colors.string && colors.string !== colors.base, `字符串应与代码正文颜色不同：${JSON.stringify(colors)}`);
   });
 
-  /* ═════════════ 12. 响应式与布局 ═════════════ */
-  group('12. 响应式布局、三栏不重叠、窄屏返回列表');
+  /* ═════════════ 12. 稍后阅读 ═════════════ */
+  group('12. 稍后阅读（popup 选分组保存当前页 → 阅读器按分组查看 / 移除）');
+
+  let laterPopup = null;
+  const laterOne = {
+    url: `${server.url}/articles/notes-on-solitude`,
+    title: '独处的笔记：与自己好好吃一顿饭',
+  };
+  const laterTwo = {
+    url: `${server.url}/articles/winter-walk`,
+    title: '冬日散步',
+  };
+  let laterFolderId = '';
+
+  const fakeActiveTab = (popupPage, page) =>
+    popupPage.evaluate((target) => {
+      chrome.tabs.query = async () => [
+        { id: 4242, url: target.url, title: target.title },
+      ];
+      window.dispatchEvent(new Event('focus'));
+    }, page);
+
+  const waitForLaterDraft = (popupPage, titlePart, folderId, label) =>
+    waitFor(
+      async () => {
+        const state = await popupPage.evaluate(() => {
+          const card = document.querySelector('[data-testid="popup-later-card"]');
+          const select = document.querySelector('[data-testid="popup-later-folder"]');
+          const title = document.querySelector('[data-testid="popup-later-page-title"]');
+          const button = document.querySelector('[data-testid="popup-later-add-btn"]');
+          const labelEl = document.getElementById('later-add-label');
+          return {
+            cardState: card?.dataset.state || '',
+            pageTitle: title?.textContent || '',
+            folderId: select?.value || '',
+            buttonText: labelEl?.textContent || '',
+            buttonDisabled: Boolean(button?.disabled),
+          };
+        });
+        if (state.cardState !== 'ready') return null;
+        if (!state.pageTitle.includes(titlePart)) return null;
+        if (state.folderId !== folderId) return null;
+        return state;
+      },
+      { timeout: 12000, label: label || `popup 稍后阅读卡片就绪（${titlePart}）` },
+    );
+
+  await test('popup 稍后阅读：读取当前网页、默认未分组、选择分组保存并自动缓存正文；切换页面后重置为未分组', async () => {
+    laterPopup = await openPopup(context, extensionId, { viewport: { width: 380, height: 600 } });
+    trackPage(laterPopup, 'main:later-popup');
+    await visible(laterPopup, 'popup-later-card');
+    await visible(laterPopup, 'popup-later-folder');
+    await visible(laterPopup, 'popup-later-add-btn');
+    const db0 = await readDb(page);
+    const folder = db0.folders.find((item) => item.name === '阅读');
+    assert(folder, '应存在分组「阅读」');
+    laterFolderId = folder.id;
+
+    // popup 直接作为普通页面打开时，活动标签页是扩展页：先验证友好不可用状态
+    await waitFor(
+      async () => (await L(laterPopup, 'popup-later-card').first().getAttribute('data-state')) === 'unavailable',
+      { timeout: 8000, label: '直接打开 popup 时卡片为不可用状态' },
+    );
+    assertIncludes(await textOf(laterPopup, 'popup-later-hint'), '当前标签页', '不可用提示应说明当前标签页');
+
+    // 模拟停留在文章网页上：popup 读取当前标签页 URL / 标题
+    await fakeActiveTab(laterPopup, laterOne);
+    await waitForLaterDraft(laterPopup, '独处的笔记', UNCATEGORIZED_ID, 'popup 读取当前文章页（默认未分组）');
+    const optionLabels = await L(laterPopup, 'popup-later-folder').first().locator('option').allInnerTexts();
+    assertIncludes(optionLabels[0], '未分组', '分组下拉第一项应为未分组');
+    assert(optionLabels.some((text) => text.includes('阅读')), `分组下拉应包含「阅读」：${optionLabels.join(' | ')}`);
+    assertEqual(await textOf(laterPopup, 'popup-later-page-host'), '127.0.0.1', '当前页面域名');
+    assertEqual(await textOf(laterPopup, 'popup-later-hint'), '选择一个分组，把当前页面存起来稍后再看。', '初始提示');
+
+    // 选择分组「阅读」并保存
+    await L(laterPopup, 'popup-later-folder').first().selectOption(folder.id);
+    await waitFor(
+      async () => (await textOf(laterPopup, 'popup-later-hint')).includes('存起来稍后再看'),
+      { label: '选择分组后保持待保存状态' },
+    );
+    await click(laterPopup, 'popup-later-add-btn');
+    await waitForPopupToast(laterPopup, /已加入稍后阅读\s*·\s*阅读/, { timeout: 12000 });
+    await waitForDb(
+      page,
+      (db) => {
+        const article = db.articles.find(
+          (item) => item.feedId === READ_LATER_FEED_ID && item.link === laterOne.url,
+        );
+        return Boolean(
+          article &&
+            article.savedFolderId === folder.id &&
+            article.title.includes('独处') &&
+            article.fullContentHtml &&
+            article.fullContentHtml.includes('独处的能力不是天生的') &&
+            article.summary &&
+            article.image &&
+            article.contentHtml.includes('独处的能力不是天生的') === false,
+        );
+      },
+      { timeout: 20000, label: '稍后阅读文章入库并缓存正文快照' },
+    );
+    await waitFor(
+      async () => {
+        const state = await laterPopup.evaluate(() => {
+          const card = document.querySelector('[data-testid="popup-later-card"]');
+          const button = document.querySelector('[data-testid="popup-later-add-btn"]');
+          return {
+            cardState: card?.dataset.state || '',
+            label: document.getElementById('later-add-label')?.textContent || '',
+            disabled: Boolean(button?.disabled),
+            hint: document.getElementById('later-hint')?.textContent || '',
+          };
+        });
+        return state.cardState === 'saved' && state.label === '已加入稍后阅读' && state.disabled && state.hint.includes('正文已缓存');
+      },
+      { timeout: 20000, label: 'popup 显示已加入且正文已缓存' },
+    );
+
+    // 切换到另一篇文章网页：分组重置为未分组，默认保存到未分组
+    await fakeActiveTab(laterPopup, laterTwo);
+    await waitForLaterDraft(laterPopup, '冬日散步', UNCATEGORIZED_ID, '切换页面后重置为未分组');
+    assertEqual(await L(laterPopup, 'popup-later-folder').first().inputValue(), UNCATEGORIZED_ID, '新页面默认分组');
+    await click(laterPopup, 'popup-later-add-btn');
+    await waitForPopupToast(laterPopup, /已加入稍后阅读\s*·\s*未分组/, { timeout: 12000 });
+    await waitForDb(
+      page,
+      (db) => {
+        const article = db.articles.find(
+          (item) => item.feedId === READ_LATER_FEED_ID && item.link === laterTwo.url,
+        );
+        return Boolean(
+          article &&
+            article.savedFolderId === null &&
+            article.fullContentHtml &&
+            article.fullContentHtml.includes(FULLTEXT_MARKERS['winter-walk']),
+        );
+      },
+      { timeout: 20000, label: '第二篇稍后阅读入库（未分组）并缓存正文' },
+    );
+    const dbAfterAdd = await readDb(page);
+    assertEqual(dbAfterAdd.articles.filter((article) => article.feedId === READ_LATER_FEED_ID).length, 2, '稍后阅读文章数');
+    assertEqual(dbAfterAdd.feeds.length, 5, '不应创建真实订阅源');
+    assertEqual(dbAfterAdd.articles.length, 26, '文章总数 24 + 2');
+    await laterPopup.close();
+    laterPopup = null;
+    await page.bringToFront();
+  });
+
+  await test('阅读器：稍后阅读导航 / 分组行 / 普通分组包含保存页 / 正文与“移除”按钮', async () => {
+    await ensureNavAll(page);
+    await waitForNav(page, 'nav-read-later', 2);
+    await click(page, 'nav-read-later');
+    await waitForListTitle(page, '稍后阅读');
+    await waitForListCount(page, 2);
+    await waitFor(
+      async () => (await L(page, 'later-group-item').count()) === 2,
+      { timeout: 8000, label: '侧栏出现 2 个稍后阅读分组行（阅读 / 未分组）' },
+    );
+    await visible(page, 'later-group-item');
+    const laterGroupIds = await L(page, 'later-group-item').evaluateAll((els) =>
+      els.map((el) => el.getAttribute('data-folder-id')),
+    );
+    assert(laterGroupIds.includes(laterFolderId), '分组行应包含「阅读」');
+    assert(laterGroupIds.includes(UNCATEGORIZED_ID), '分组行应包含「未分组」');
+
+    const itemTexts = await L(page, 'article-item').allInnerTexts();
+    assert(itemTexts.some((text) => text.includes('稍后阅读 · 阅读')), `列表应显示「稍后阅读 · 阅读」：${itemTexts.join(' | ')}`);
+    assert(itemTexts.some((text) => text.includes('稍后阅读 · 未分组')), `列表应显示「稍后阅读 · 未分组」：${itemTexts.join(' | ')}`);
+
+    // 点击侧栏「阅读」分组下的稍后阅读行 → 仅显示该分组的保存页
+    await page.locator(`[data-testid="later-group-item"][data-folder-id="${laterFolderId}"]`).click();
+    await waitForListTitle(page, '稍后阅读 · 阅读');
+    await waitForListCount(page, 1);
+    const savedItem = L(page, 'article-item').first();
+    assertIncludes(await savedItem.innerText(), '独处', '分组内应显示《独处的笔记》');
+    await savedItem.click();
+    await waitFor(async () => (await textOf(page, 'article-title')).includes('独处'), { label: '阅读区显示保存的文章' });
+    await waitFor(async () => (await textOf(page, 'article-content')).includes('独处的能力不是天生的'), {
+      timeout: 10000,
+      label: '阅读区渲染缓存的全文快照',
+    });
+    assertIncludes(await textOf(page, 'article-feed'), '稍后阅读 · 阅读', '阅读区订阅标签');
+    await visible(page, 'remove-later-btn');
+    await waitFor(async () => (await textOf(page, 'fulltext-btn')).includes('查看摘要'), {
+      label: '缓存全文后按钮显示查看摘要',
+    });
+    await waitForDb(
+      page,
+      (db) => db.articles.some((article) => article.feedId === READ_LATER_FEED_ID && article.link === laterOne.url && article.read === 1),
+      { label: '打开稍后阅读文章后自动标记已读' },
+    );
+
+    // 返回「稍后阅读」全部，打开未分组保存页并验证正文 / 标签
+    await click(page, 'nav-read-later');
+    await waitForListTitle(page, '稍后阅读');
+    await waitForListCount(page, 2);
+    const secondItem = L(page, 'article-item').filter({ hasText: '冬日散步' }).first();
+    await secondItem.click();
+    await waitFor(async () => (await textOf(page, 'article-title')).includes('冬日散步'), { label: '阅读区显示冬日散步' });
+    await waitFor(async () => (await textOf(page, 'article-content')).includes(FULLTEXT_MARKERS['winter-walk']), {
+      timeout: 10000,
+      label: '未分组保存页渲染全文快照',
+    });
+    assertIncludes(await textOf(page, 'article-feed'), '稍后阅读 · 未分组', '未分组保存页标签');
+    await visible(page, 'remove-later-btn');
+
+    // 普通分组视图也包含保存到该分组的稍后阅读文章（与订阅文章一起）
+    const folderRow = L(page, 'folder-item').filter({ hasText: '阅读' }).first();
+    await folderRow.click();
+    await waitForListTitle(page, '阅读');
+    await waitFor(async () => (await listCount(page)) >= 5, { label: '分组视图包含订阅文章与稍后阅读' });
+    const folderTexts = await L(page, 'article-item').allInnerTexts();
+    assert(folderTexts.some((text) => text.includes('独处')), '分组视图应包含保存到该分组的稍后阅读文章');
+    assert(folderTexts.some((text) => text.includes('阅读室')), '分组视图仍应包含该分组的订阅文章');
+    await click(page, 'nav-read-later');
+    await waitForListCount(page, 2);
+  });
+
+  await test('移除稍后阅读：确认弹窗、自动打开相邻文章、最后清空后显示空状态并不影响其他数据', async () => {
+    const secondItem = L(page, 'article-item').filter({ hasText: '冬日散步' }).first();
+    await secondItem.click();
+    await waitFor(async () => (await textOf(page, 'article-title')).includes('冬日散步'), { label: '重新选中冬日散步' });
+    await visible(page, 'remove-later-btn');
+    await click(page, 'remove-later-btn');
+    await visible(page, 'confirm-modal');
+    const message = await textOf(page, 'confirm-message');
+    assertIncludes(message, '冬日散步', '移除确认文案包含标题');
+    assertIncludes(message, '原文网页不会受影响', '移除确认文案说明原文不受影响');
+    await click(page, 'confirm-ok');
+    await hidden(page, 'confirm-modal');
+    await waitForDb(
+      page,
+      (db) => db.articles.filter((article) => article.feedId === READ_LATER_FEED_ID).length === 1,
+      { timeout: 12000, label: '移除一篇稍后阅读后剩余 1 篇' },
+    );
+    await waitForListCount(page, 1);
+    await waitFor(async () => (await textOf(page, 'article-title')).includes('独处'), {
+      timeout: 10000,
+      label: '移除后自动打开相邻的稍后阅读文章',
+    });
+    await visible(page, 'remove-later-btn');
+
+    // 移除最后一篇 → 空状态、侧栏计数与分组行归零
+    await click(page, 'remove-later-btn');
+    await visible(page, 'confirm-modal');
+    await click(page, 'confirm-ok');
+    await hidden(page, 'confirm-modal');
+    await waitForDb(
+      page,
+      (db) => db.articles.filter((article) => article.feedId === READ_LATER_FEED_ID).length === 0,
+      { timeout: 12000, label: '全部稍后阅读已移除' },
+    );
+    await waitForListTitle(page, '稍后阅读');
+    await waitFor(async () => (await listCount(page)) === 0, { label: '稍后阅读列表清空' });
+    await visible(page, 'list-empty');
+    assertIncludes(await textOf(page, 'list-empty'), '还没有稍后阅读', '空状态标题');
+    await waitForNav(page, 'nav-read-later', 0);
+    await waitFor(async () => (await L(page, 'later-group-item').count()) === 0, {
+      timeout: 8000,
+      label: '侧栏稍后阅读分组行消失',
+    });
+    const dbFinal = await readDb(page);
+    assertEqual(dbFinal.articles.length, 24, '移除后文章总数回到 24');
+    assertEqual(dbFinal.feeds.length, 5, '订阅数仍为 5');
+    await page.locator('[data-testid="article-list"]').first().waitFor({ state: 'visible' }).catch(() => {});
+    await visible(page, 'list-empty');
+  });
+
+  /* ═════════════ 13. 响应式与布局 ═════════════ */
+  group('13. 响应式布局、三栏不重叠、窄屏返回列表');
 
   let layoutPage = null;
 
@@ -2105,8 +2374,8 @@ async function main() {
     await mobile.close();
   });
 
-  /* ═════════════ 13. 清空全部数据 ═════════════ */
-  group('13. 清空全部数据（保留设置）');
+  /* ═════════════ 14. 清空全部数据 ═════════════ */
+  group('14. 清空全部数据（保留设置）');
 
   await test('设置 → 清空全部数据：取消不生效；确认后回到 onboarding、数据清空、设置保留', async () => {
     const clearPage = await openReader(context, extensionId, { viewport: { width: 1440, height: 900 } });
@@ -2155,8 +2424,8 @@ async function main() {
     await clearPage.close();
   });
 
-  /* ═════════════ 14. 控制台错误与未捕获异常 ═════════════ */
-  group('14. 控制台错误、未捕获异常与本地资源请求');
+  /* ═════════════ 15. 控制台错误与未捕获异常 ═════════════ */
+  group('15. 控制台错误、未捕获异常与本地资源请求');
 
   await test('全流程无 console.error / pageerror / 本地资源失败', async () => {
     // 等待最后一批异步任务（toast 消失、后台广播）落定

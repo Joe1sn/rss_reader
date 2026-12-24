@@ -9,14 +9,18 @@ import assert from 'node:assert/strict';
 
 import {
   bulkUpdateArticles,
+  getAllArticles,
+  getArticle,
   getArticlesByFeed,
   getFeed,
   getFeeds,
   getFolders,
   resetDatabase,
   saveFeed,
+  saveFolder,
   updateArticle,
 } from '../../src/core/db.js';
+import { READ_LATER_FEED_ID, UNCATEGORIZED_ID } from '../../src/core/constants.js';
 import { parseOpml } from '../../src/core/opml.js';
 
 /* ------------------------------------------------------------------ */
@@ -479,4 +483,139 @@ test('SYNC_BADGE 反映未读变化；定时刷新发现新文章时发送汇总
   const manual = await send('refreshAll', { reason: 'manual' });
   assert.equal(manual.added, 1);
   assert.equal(state.notifications.length, 0);
+});
+
+/* ------------------------------------------------------------------ */
+/* 稍后阅读                                                            */
+/* ------------------------------------------------------------------ */
+
+test('ADD_READ_LATER 保存网页到指定分组，同 URL 再次添加只更新分组并保留阅读状态', async () => {
+  await saveFolder({ id: 'folder_later', name: '阅读', order: 1, createdAt: Date.now() });
+  state.broadcasts.length = 0;
+  const url = 'https://example.com/articles/later-1?utm=x#section';
+  const first = await send('addReadLater', { url, title: '稍后要读的文章', folderId: 'folder_later' });
+  assert.equal(first.alreadyExists, false);
+  assert.equal(first.article.feedId, READ_LATER_FEED_ID);
+  assert.equal(first.article.savedFolderId, 'folder_later');
+  assert.equal(first.article.title, '稍后要读的文章');
+  assert.equal(first.article.link, 'https://example.com/articles/later-1?utm=x');
+  assert.equal(first.article.summary, '来自 example.com');
+  assert.equal(first.article.read, 0);
+  assert.equal(first.article.starred, 0);
+  assert.equal(first.article.fullContentHtml, '');
+  assert.equal(first.folderId, 'folder_later');
+  assert.ok(first.article.publishedAt > 0 && first.article.savedAt > 0);
+  // 不创建真实订阅源，不会进入刷新 / 管理 / OPML
+  assert.equal((await getFeeds()).length, 0);
+  assert.equal((await getAllArticles()).length, 1);
+  assert.equal(state.badgeCalls.at(-1)?.text, '1');
+  assert.ok(
+    state.broadcasts.some(
+      (message) =>
+        message.type === 'dataChanged' &&
+        message.payload?.reason === 'readLater' &&
+        message.payload?.action === 'added',
+    ),
+  );
+
+  // 已读 + 收藏后再次保存到未分组：不重复写入、不丢失状态
+  await bulkUpdateArticles([first.article.id], { read: 1, starred: 1, readAt: Date.now() });
+  const second = await send('addReadLater', { url, title: '更新后的标题', folderId: UNCATEGORIZED_ID });
+  assert.equal(second.alreadyExists, true);
+  assert.equal(second.updated, true);
+  assert.equal(second.article.id, first.article.id);
+  assert.equal(second.article.title, '更新后的标题');
+  assert.equal(second.article.savedFolderId, null);
+  assert.equal(second.article.read, 1);
+  assert.equal(second.article.starred, 1);
+  assert.equal(second.folderId, UNCATEGORIZED_ID);
+  assert.equal((await getAllArticles()).length, 1);
+  assert.equal((await getFeeds()).length, 0);
+
+  // 不存在的分组回退到未分组；空标题回退到域名
+  const third = await send('addReadLater', { url: 'https://example.org/a-page', title: '', folderId: 'missing-folder' });
+  assert.equal(third.article.savedFolderId, null);
+  assert.equal(third.article.title, 'example.org');
+
+  await assert.rejects(() => send('addReadLater', { url: 'javascript:alert(1)' }), /http/);
+  assert.equal((await getAllArticles()).length, 2);
+});
+
+test('ENRICH_READ_LATER 保存正文快照、摘要、作者与首图，并保留分组和阅读状态', async () => {
+  const added = await send('addReadLater', {
+    url: 'https://example.com/posts/enrich-me',
+    title: '网页原始标题',
+    folderId: null,
+  });
+  const id = added.article.id;
+  await bulkUpdateArticles([id], { starred: 1 });
+  state.broadcasts.length = 0;
+
+  const contentHtml =
+    '<p>第一段正文，用来验证全文快照。</p><p><img src="https://example.com/cover.png" alt="封面"></p><p>第二段正文。</p>';
+  const enriched = await send('enrichReadLater', {
+    articleId: id,
+    title: '提取后的标题',
+    contentHtml,
+    contentText: '第一段正文，用来验证全文快照。 第二段正文。',
+    excerpt: '简短摘要',
+    byline: '作者甲',
+    fetchedAt: 123456789,
+  });
+  const article = enriched.article;
+  assert.equal(article.id, id);
+  assert.equal(article.title, '提取后的标题');
+  assert.equal(article.author, '作者甲');
+  assert.equal(article.summary, '简短摘要');
+  assert.equal(article.contentHtml, '<p>简短摘要</p>');
+  assert.equal(article.contentText, '简短摘要');
+  assert.equal(article.fullContentHtml, contentHtml);
+  assert.equal(article.fullContentText, '第一段正文，用来验证全文快照。 第二段正文。');
+  assert.equal(article.fullContentTitle, '提取后的标题');
+  assert.equal(article.fullContentByline, '作者甲');
+  assert.equal(article.fullContentFetchedAt, 123456789);
+  assert.equal(article.fullContentError, '');
+  assert.equal(article.image, 'https://example.com/cover.png');
+  assert.ok(article.readingTime > 0);
+  assert.equal(article.starred, 1);
+  assert.equal(article.savedFolderId, null);
+  assert.equal(article.link, 'https://example.com/posts/enrich-me');
+  assert.equal((await getArticle(id)).fullContentHtml, contentHtml);
+  assert.ok(
+    state.broadcasts.some(
+      (message) =>
+        message.type === 'dataChanged' &&
+        message.payload?.reason === 'readLater' &&
+        message.payload?.action === 'enriched',
+    ),
+  );
+
+  // 空正文、未知文章应报错
+  await assert.rejects(() => send('enrichReadLater', { articleId: id, contentHtml: '   ' }), /正文/);
+  await assert.rejects(() => send('enrichReadLater', { articleId: 'not-exist', contentHtml: '<p>x</p>' }), /不存在/);
+});
+
+test('REMOVE_READ_LATER 删除保存的文章并更新角标；重复移除报错', async () => {
+  const added = await send('addReadLater', { url: 'https://example.com/posts/remove-me', title: '待移除' });
+  const id = added.article.id;
+  assert.equal((await getAllArticles()).length, 1);
+  assert.equal(state.badgeCalls.at(-1)?.text, '1');
+  state.broadcasts.length = 0;
+
+  const removed = await send('removeReadLater', { articleId: id });
+  assert.equal(removed.removed, true);
+  assert.equal(removed.articleId, id);
+  assert.equal(await getArticle(id), undefined);
+  assert.equal((await getAllArticles()).length, 0);
+  assert.equal((await getFeeds()).length, 0);
+  assert.equal(state.badgeCalls.at(-1)?.text, '');
+  assert.ok(
+    state.broadcasts.some(
+      (message) =>
+        message.type === 'dataChanged' &&
+        message.payload?.reason === 'readLater' &&
+        message.payload?.action === 'removed',
+    ),
+  );
+  await assert.rejects(() => send('removeReadLater', { articleId: id }), /不存在/);
 });

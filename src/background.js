@@ -16,17 +16,25 @@ import {
   CONTEXT_MENU_ID,
   EVENT,
   FETCH_TIMEOUT_MS,
+  FULLTEXT_MAX_HTML,
   MAX_ITEMS_PER_FETCH,
   MSG,
   NOTIFICATION_ID,
+  READ_LATER_FEED_ID,
+  READ_LATER_TITLE,
+  UNCATEGORIZED_ID,
 } from './core/constants.js';
 import {
+  deleteArticles,
+  getAllArticles,
+  getArticle,
   getArticlesByFeed,
   getFeed,
   getFeeds,
   getFolders,
   getMeta,
   getUnreadCount,
+  putArticle,
   saveFeed,
   saveFeedWithArticles,
   saveFolder,
@@ -904,6 +912,193 @@ async function getRefreshState() {
 }
 
 /* ------------------------------------------------------------------ */
+/* 稍后阅读                                                            */
+/* ------------------------------------------------------------------ */
+
+/** 从净化后的正文 HTML 中取第一张 http(s) 图片作为列表缩略图。 */
+function firstImageFromHtml(html) {
+  const match = /<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/i.exec(String(html || ''));
+  if (!match) return '';
+  const raw = match[1].replace(/&amp;/g, '&').trim();
+  return isHttpUrl(raw) ? raw : '';
+}
+
+function normalizeLaterFolderId(input, folders = []) {
+  const raw = String(input || '').trim();
+  if (!raw || raw === UNCATEGORIZED_ID) return null;
+  return folders.some((folder) => folder.id === raw) ? raw : null;
+}
+
+/**
+ * 把当前网页加入稍后阅读。
+ * - 同一 URL 再次添加时视为“更新分组”，保留已读 / 收藏 / 已保存的正文。
+ * - 仅写入 articles 表，不创建订阅源，因此不参与刷新 / 管理订阅 / OPML。
+ */
+async function addReadLater({ url, title = '', folderId = undefined } = {}) {
+  const normalized = normalizeUrl(url);
+  if (!normalized || !isHttpUrl(normalized)) {
+    throw new Error('仅支持保存 http/https 网页，请切换到文章页面后重试');
+  }
+
+  const folders = await getFolders();
+  const nextFolder = normalizeLaterFolderId(folderId, folders);
+  const articles = await getAllArticles();
+  const existing = articles.find(
+    (article) => article?.feedId === READ_LATER_FEED_ID && isSameUrl(article.link || '', normalized),
+  );
+  const now = Date.now();
+  const cleanTitle = normalizeWhitespace(title || '');
+  const fallbackTitle = cleanTitle || getHostname(normalized) || READ_LATER_TITLE;
+
+  if (existing) {
+    const hasFolder = folderId !== undefined;
+    const updated = {
+      ...existing,
+      title: cleanTitle || existing.title || fallbackTitle,
+      link: normalized,
+      savedFolderId: hasFolder ? nextFolder : existing.savedFolderId || null,
+      fetchedAt: now,
+    };
+    await putArticle(updated);
+    await syncBadge();
+    await broadcast({
+      type: EVENT.DATA_CHANGED,
+      payload: {
+        reason: 'readLater',
+        action: 'updated',
+        articleId: updated.id,
+        folderId: updated.savedFolderId || UNCATEGORIZED_ID,
+      },
+    });
+    return {
+      article: updated,
+      alreadyExists: true,
+      updated: true,
+      folderId: updated.savedFolderId || UNCATEGORIZED_ID,
+    };
+  }
+
+  const id = makeArticleId(READ_LATER_FEED_ID, { guid: normalized, link: normalized, title: fallbackTitle, publishedAt: now });
+  const hostname = getHostname(normalized) || '网页';
+  const summary = `来自 ${hostname}`;
+  const article = {
+    id,
+    feedId: READ_LATER_FEED_ID,
+    guid: normalized,
+    title: fallbackTitle,
+    link: normalized,
+    author: '',
+    summary,
+    contentHtml: '',
+    contentText: '',
+    publishedAt: now,
+    fetchedAt: now,
+    image: '',
+    categories: [],
+    readingTime: estimateReadingTime(summary),
+    read: 0,
+    starred: 0,
+    readAt: 0,
+    savedAt: now,
+    savedFolderId: nextFolder,
+    fullContentHtml: '',
+    fullContentText: '',
+    fullContentTitle: '',
+    fullContentByline: '',
+    fullContentFetchedAt: 0,
+    fullContentError: '',
+  };
+  await putArticle(article);
+  await syncBadge();
+  await broadcast({
+    type: EVENT.DATA_CHANGED,
+    payload: {
+      reason: 'readLater',
+      action: 'added',
+      articleId: article.id,
+      folderId: nextFolder || UNCATEGORIZED_ID,
+    },
+  });
+  return {
+    article,
+    alreadyExists: false,
+    updated: false,
+    folderId: nextFolder || UNCATEGORIZED_ID,
+  };
+}
+
+/**
+ * 保存稍后阅读页面的正文快照（由 popup 用 Readability 提取后传来）。
+ * 正文写入 fullContent* 缓存；content* 保留为简短摘要，便于“查看摘要 / 查看全文”切换。
+ */
+async function enrichReadLater({
+  articleId,
+  title = '',
+  contentHtml = '',
+  contentText = '',
+  excerpt = '',
+  byline = '',
+  fetchedAt = 0,
+} = {}) {
+  const id = String(articleId || '').trim();
+  const article = id ? await getArticle(id) : null;
+  if (!article || article.feedId !== READ_LATER_FEED_ID) {
+    throw new Error('稍后阅读文章不存在或已被移除');
+  }
+  const safeHtml = String(contentHtml || '');
+  if (!safeHtml.trim()) throw new Error('没有可保存的正文内容');
+  const plainText = String(contentText || stripHtml(safeHtml) || '');
+  const summaryText =
+    normalizeWhitespace(excerpt || '') ||
+    truncate(normalizeWhitespace(plainText), 220) ||
+    article.summary ||
+    '';
+  const nextTitle = normalizeWhitespace(title || '') || article.title || READ_LATER_TITLE;
+  const nextByline = normalizeWhitespace(byline || '') || article.author || '';
+  const now = Date.now();
+
+  const updated = {
+    ...article,
+    title: nextTitle,
+    author: nextByline,
+    summary: truncate(summaryText, 300),
+    contentHtml: summaryText ? `<p>${escapeHtml(summaryText)}</p>` : article.contentHtml || '',
+    contentText: summaryText,
+    image: firstImageFromHtml(safeHtml) || article.image || '',
+    readingTime: estimateReadingTime(plainText || summaryText),
+    fetchedAt: now,
+    fullContentHtml: safeHtml.slice(0, FULLTEXT_MAX_HTML),
+    fullContentText: plainText.slice(0, 40000),
+    fullContentTitle: nextTitle,
+    fullContentByline: nextByline,
+    fullContentFetchedAt: Number(fetchedAt) || now,
+    fullContentError: '',
+  };
+  await putArticle(updated);
+  await broadcast({
+    type: EVENT.DATA_CHANGED,
+    payload: { reason: 'readLater', action: 'enriched', articleId: updated.id },
+  });
+  return { article: updated };
+}
+
+/** 从稍后阅读中移除一篇文章（删除已保存正文，不影响原网页）。 */
+async function removeReadLater({ articleId } = {}) {
+  const id = String(articleId || '').trim();
+  const article = id ? await getArticle(id) : null;
+  if (!article || article.feedId !== READ_LATER_FEED_ID) {
+    throw new Error('稍后阅读文章不存在或已被移除');
+  }
+  await deleteArticles([id]);
+  await syncBadge();
+  await broadcast({
+    type: EVENT.DATA_CHANGED,
+    payload: { reason: 'readLater', action: 'removed', articleId: id },
+  });
+  return { removed: true, articleId: id };
+}
+
+/* ------------------------------------------------------------------ */
 /* 事件监听                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -917,6 +1112,9 @@ const handlers = {
   [MSG.SYNC_BADGE]: () => syncBadge(),
   [MSG.GET_REFRESH_STATE]: () => getRefreshState(),
   [MSG.OPEN_READER]: (payload) => openReader(payload),
+  [MSG.ADD_READ_LATER]: (payload) => addReadLater(payload),
+  [MSG.ENRICH_READ_LATER]: (payload) => enrichReadLater(payload),
+  [MSG.REMOVE_READ_LATER]: (payload) => removeReadLater(payload),
 };
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -1013,4 +1211,7 @@ export const __test__ = {
   getRefreshState,
   buildArticles,
   fetchAndParseFeed,
+  addReadLater,
+  enrichReadLater,
+  removeReadLater,
 };

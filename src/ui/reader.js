@@ -20,6 +20,8 @@ import {
   FULLTEXT_MIN_LENGTH,
   KEYBOARD_SHORTCUTS,
   MSG,
+  READ_LATER_FEED_ID,
+  READ_LATER_TITLE,
   READER_FONT_MAX,
   READER_FONT_MIN,
   SUGGESTED_FEEDS,
@@ -43,7 +45,14 @@ import {
 } from '../core/db.js';
 import { getSettings, onSettingsChanged, saveSettings } from '../core/settings.js';
 import { onBackgroundEvent, sendToBackground } from '../core/messaging.js';
-import { computeCounts, filterArticles, findNeighborArticle, groupFeeds } from '../core/selectors.js';
+import {
+  computeCounts,
+  filterArticles,
+  findNeighborArticle,
+  getReadLaterGroupName,
+  groupFeeds,
+  withReadLaterFeed,
+} from '../core/selectors.js';
 import {
   clamp,
   colorForString,
@@ -97,6 +106,8 @@ const state = {
   view: 'all',
   feedId: null,
   folderId: null,
+  /** 稍后阅读视图中选中的分组（null 表示全部稍后阅读） */
+  laterFolderId: null,
   query: '',
   sort: 'newest',
   selectedArticleId: null,
@@ -163,6 +174,7 @@ const els = {
   fulltextBtn: $('fulltext-btn'),
   fulltextIcon: $('fulltext-icon'),
   fulltextLabel: $('fulltext-label'),
+  removeLaterBtn: $('remove-later-btn'),
   openOriginal: $('open-original'),
   fontDecrease: $('font-decrease'),
   fontIncrease: $('font-increase'),
@@ -483,6 +495,7 @@ function getList() {
     view: state.view,
     feedId: state.feedId,
     folderId: state.folderId,
+    laterFolderId: state.view === 'read_later' ? state.laterFolderId : null,
     feeds: state.feeds,
     folders: state.folders,
     query: state.query,
@@ -499,7 +512,12 @@ function getSelectedArticle() {
 }
 
 function getFeedById(id) {
-  return state.feeds.find((feed) => feed.id === id) || null;
+  return (
+    state.feeds.find((feed) => feed.id === id) ||
+    (id === READ_LATER_FEED_ID
+      ? { id: READ_LATER_FEED_ID, title: READ_LATER_TITLE, builtin: true, color: '#c96f43', url: '' }
+      : null)
+  );
 }
 
 function getFolderById(id) {
@@ -507,6 +525,17 @@ function getFolderById(id) {
 }
 
 function getScopeInfo() {
+  if (state.view === 'read_later') {
+    const groupName = state.laterFolderId
+      ? state.laterFolderId === UNCATEGORIZED_ID
+        ? UNCATEGORIZED_LABEL
+        : getFolderById(state.laterFolderId)?.name || UNCATEGORIZED_LABEL
+      : '';
+    return {
+      title: groupName ? `${READ_LATER_TITLE} · ${groupName}` : READ_LATER_TITLE,
+      type: 'read_later',
+    };
+  }
   if (state.feedId) {
     return { title: getFeedById(state.feedId)?.title || '订阅', type: 'feed' };
   }
@@ -774,18 +803,50 @@ function buildFeedRow(feed, counts) {
   );
 }
 
+function buildLaterGroupRow(folderId, counts) {
+  const active = state.view === 'read_later' && state.laterFolderId === folderId;
+  const bucket = counts.laterByFolder?.[folderId] || { all: 0, unread: 0 };
+  const label =
+    folderId === UNCATEGORIZED_ID ? UNCATEGORIZED_LABEL : getFolderById(folderId)?.name || '分组';
+  return h(
+    'div',
+    {
+      class: `feed-row later-row${active ? ' is-active' : ''}`,
+      'data-testid': 'later-group-item',
+      'data-folder-id': folderId,
+      role: 'button',
+      tabindex: '0',
+      'aria-current': active ? 'true' : null,
+      title: `稍后阅读 · ${label}（共 ${bucket.all} 篇）`,
+    },
+    h('span', {
+      class: 'feed-avatar later-avatar',
+      'aria-hidden': 'true',
+      html: icon('bookmark', { size: 13 }),
+    }),
+    h('span', { class: 'feed-title', text: READ_LATER_TITLE }),
+    bucket.all > 0
+      ? h('span', { class: 'feed-count', text: String(bucket.all), title: `共 ${bucket.all} 篇` })
+      : null,
+  );
+}
+
 function renderSidebar() {
   const counts = getCounts();
 
   document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
     const view = btn.dataset.view;
-    const active = !state.feedId && !state.folderId && state.view === view;
+    const active =
+      !state.feedId &&
+      !state.folderId &&
+      state.view === view &&
+      (view !== 'read_later' || !state.laterFolderId);
     btn.classList.toggle('is-active', active);
     if (active) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
     const countEl = btn.querySelector(`[data-count="${view}"]`);
     if (countEl) {
-      const value = Number(counts[view]) || 0;
+      const value = view === 'read_later' ? Number(counts.readLater?.all) || 0 : Number(counts[view]) || 0;
       countEl.textContent = String(value);
       countEl.classList.toggle('is-zero', value === 0);
     }
@@ -794,9 +855,10 @@ function renderSidebar() {
   const tree = els.feedTree;
   if (!tree) return;
   tree.innerHTML = '';
-  const grouped = groupFeeds(state.feeds, state.folders);
+  const realFeeds = state.feeds.filter((feed) => !feed.builtin && feed.id !== READ_LATER_FEED_ID);
+  const grouped = groupFeeds(realFeeds, state.folders);
 
-  if (!state.feeds.length && !state.folders.length) {
+  if (!realFeeds.length && !state.folders.length) {
     tree.appendChild(
       h(
         'div',
@@ -811,19 +873,23 @@ function renderSidebar() {
   for (const folder of grouped.folders) {
     tree.appendChild(buildFolderRow(folder, counts, 'folder'));
     if (state.collapsedFolders.has(folder.id)) continue;
-    if (!folder.feeds.length) {
+    const laterBucket = counts.laterByFolder?.[folder.id];
+    if (!folder.feeds.length && !(laterBucket?.all > 0)) {
       tree.appendChild(h('div', { class: 'tree-hint', text: '这个分组还没有订阅' }));
     } else {
       for (const feed of folder.feeds) tree.appendChild(buildFeedRow(feed, counts));
     }
+    if (laterBucket?.all > 0) tree.appendChild(buildLaterGroupRow(folder.id, counts));
   }
 
-  if (grouped.uncategorized.length) {
+  const uncategorizedLater = counts.laterByFolder?.[UNCATEGORIZED_ID];
+  if (grouped.uncategorized.length || uncategorizedLater?.all > 0) {
     tree.appendChild(
       buildFolderRow({ id: UNCATEGORIZED_ID, name: UNCATEGORIZED_LABEL }, counts, 'uncategorized'),
     );
     if (!state.collapsedFolders.has(UNCATEGORIZED_ID)) {
       for (const feed of grouped.uncategorized) tree.appendChild(buildFeedRow(feed, counts));
+      if (uncategorizedLater?.all > 0) tree.appendChild(buildLaterGroupRow(UNCATEGORIZED_ID, counts));
     }
   }
 }
@@ -887,7 +953,12 @@ function buildThumb(article) {
 
 function buildArticleItem(article, feedMap) {
   const feed = feedMap.get(article.feedId);
-  const feedTitle = feed?.title || '未知订阅';
+  const isReadLater = article.feedId === READ_LATER_FEED_ID;
+  const baseFeedTitle = feed?.title || (isReadLater ? READ_LATER_TITLE : '未知订阅');
+  // 稍后阅读在列表中同时展示所属分组，方便按分组浏览
+  const feedTitle = isReadLater
+    ? `${baseFeedTitle} · ${getReadLaterGroupName(article, state.folders)}`
+    : baseFeedTitle;
   const selected = state.selectedArticleId === article.id;
   const read = Boolean(article.read);
   const starred = Boolean(article.starred);
@@ -943,8 +1014,9 @@ function renderListEmpty(query) {
   let title = '';
   let hint = '';
   let actions = [];
+  const isReadLaterScope = state.view === 'read_later' && !state.feedId && !state.folderId && !query;
 
-  if (!state.feeds.length) {
+  if (!state.feeds.length && !isReadLaterScope) {
     iconName = 'rss';
     title = '从第一个订阅开始';
     hint = '添加一个 RSS 订阅，或者导入已有的 OPML 文件。新文章会安静地出现在这里，等你有空时慢慢读。';
@@ -980,7 +1052,15 @@ function renderListEmpty(query) {
   } else {
     const meta = VIEW_META[state.view] || VIEW_META.all;
     iconName =
-      state.view === 'unread' ? 'check-check' : state.view === 'starred' ? 'star' : state.view === 'read' ? 'book-open' : 'inbox';
+      state.view === 'unread'
+        ? 'check-check'
+        : state.view === 'starred'
+          ? 'star'
+          : state.view === 'read'
+            ? 'book-open'
+            : state.view === 'read_later'
+              ? 'bookmark'
+              : 'inbox';
     title = meta.emptyTitle;
     hint = meta.emptyHint;
     if (state.view === 'all') {
@@ -1000,6 +1080,26 @@ function renderListEmpty(query) {
           onClick: () => openAddModal({ trigger: box }),
         },
       ];
+    } else if (state.view === 'read_later') {
+      actions = state.feeds.length
+        ? [
+            {
+              label: '查看全部文章',
+              testid: 'list-empty-all',
+              kind: 'secondary',
+              icon: 'layers',
+              onClick: () => selectView('all'),
+            },
+          ]
+        : [
+            {
+              label: '添加订阅',
+              testid: 'list-empty-add',
+              kind: 'secondary',
+              icon: 'plus',
+              onClick: () => openAddModal({ trigger: box }),
+            },
+          ];
     } else {
       actions = [
         {
@@ -1356,7 +1456,13 @@ function renderReader() {
   if (els.readerEmpty) els.readerEmpty.hidden = !showEmpty;
   if (els.articleView) els.articleView.hidden = !article;
 
-  const articleTools = [els.starBtn, els.readToggleBtn, els.fulltextBtn, els.openOriginal];
+  const articleTools = [
+    els.starBtn,
+    els.readToggleBtn,
+    els.fulltextBtn,
+    els.removeLaterBtn,
+    els.openOriginal,
+  ];
   for (const btn of articleTools) {
     if (btn) btn.hidden = !article;
   }
@@ -1373,9 +1479,15 @@ function renderReader() {
   }
 
   const feed = getFeedById(article.feedId);
-  const feedTitle = feed?.title || '未知订阅';
+  const isReadLater = article.feedId === READ_LATER_FEED_ID;
+  const feedTitle = isReadLater
+    ? `${feed?.title || READ_LATER_TITLE} · ${getReadLaterGroupName(article, state.folders)}`
+    : feed?.title || '未知订阅';
   const feedColor = feed?.color || colorForString(feed?.title || feed?.id || article.feedId || 'feed');
   const isFull = state.fullTextMode === 'full' && Boolean(article.fullContentHtml);
+
+  // 稍后阅读文章才显示“移除”按钮
+  if (els.removeLaterBtn) els.removeLaterBtn.hidden = !isReadLater;
 
   // 订阅名
   if (els.articleFeed) {
@@ -1574,6 +1686,7 @@ function selectView(view) {
   state.view = view;
   state.feedId = null;
   state.folderId = null;
+  state.laterFolderId = null;
   applyScopeChange({ closeSidebar: true });
 }
 
@@ -1582,6 +1695,7 @@ function selectFeed(feedId) {
   closeRowMenu();
   state.feedId = feedId;
   state.folderId = null;
+  state.laterFolderId = null;
   state.view = 'all';
   applyScopeChange({ closeSidebar: true });
 }
@@ -1591,7 +1705,19 @@ function selectFolder(folderId) {
   closeRowMenu();
   state.folderId = folderId;
   state.feedId = null;
+  state.laterFolderId = null;
   state.view = 'all';
+  applyScopeChange({ closeSidebar: true });
+}
+
+/** 打开“稍后阅读”全部，或侧栏分组下的「稍后阅读」行（仅该分组的保存页）。 */
+function selectLater(folderId = null) {
+  if (folderId && folderId !== UNCATEGORIZED_ID && !getFolderById(folderId)) return;
+  closeRowMenu();
+  state.view = 'read_later';
+  state.feedId = null;
+  state.folderId = null;
+  state.laterFolderId = folderId || null;
   applyScopeChange({ closeSidebar: true });
 }
 
@@ -1765,6 +1891,41 @@ function openOriginal() {
   }
 }
 
+function openRemoveLaterConfirm() {
+  const article = getSelectedArticle();
+  if (!article || article.feedId !== READ_LATER_FEED_ID) return;
+  const title = article.title || '这篇文章';
+  openConfirm({
+    title: '移除稍后阅读',
+    message: `将从稍后阅读中移除《${title}》，并删除已保存的正文。原文网页不会受影响。`,
+    okLabel: '移除',
+    danger: true,
+    onConfirm: async () => {
+      const oldList = getList();
+      const index = oldList.findIndex((item) => item.id === article.id);
+      const neighbor = oldList[index + 1] || oldList[index - 1] || null;
+      const wasSelected = state.selectedArticleId === article.id;
+      const wasInReading = els.app.classList.contains('is-reading');
+      await sendToBackground(MSG.REMOVE_READ_LATER, { articleId: article.id });
+      // 后台广播可能已触发 reloadData 并重置选中；这里以移除前的选中状态为准
+      if (wasSelected) {
+        if (state.selectedArticleId === article.id) resetSelection();
+        await reloadData();
+        renderAll();
+        if (els.listBody) els.listBody.scrollTop = 0;
+        if (neighbor && getArticleById(neighbor.id) && wasInReading) {
+          await selectArticle(neighbor.id, { markRead: false });
+        }
+      } else {
+        await reloadData();
+        renderAll();
+      }
+      syncBadge();
+      toast('已从稍后阅读移除', 'success');
+    },
+  });
+}
+
 /* ========================================================================== */
 /* 全文提取                                                                    */
 /* ========================================================================== */
@@ -1886,7 +2047,7 @@ async function loadInitialData() {
     getMeta('lastRefreshAt'),
     sendToBackground(MSG.GET_REFRESH_STATE).catch(() => null),
   ]);
-  state.feeds = feeds;
+  state.feeds = withReadLaterFeed(feeds, articles);
   state.folders = folders;
   state.articles = articles;
   state.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
@@ -1910,14 +2071,27 @@ async function reloadData() {
   ]);
   if (seq !== dataSeq) return false;
 
-  state.feeds = feeds;
+  const previousSelected = state.selectedArticleId
+    ? state.articles.find((article) => article.id === state.selectedArticleId) || null
+    : null;
+
+  state.feeds = withReadLaterFeed(feeds, articles);
   state.folders = folders;
   state.articles = articles;
   state.lastRefreshAt = Number(lastRefreshAt) || 0;
 
-  if (state.feedId && !feeds.some((feed) => feed.id === state.feedId)) state.feedId = null;
+  if (state.feedId && state.feedId !== READ_LATER_FEED_ID && !feeds.some((feed) => feed.id === state.feedId)) {
+    state.feedId = null;
+  }
   if (state.folderId && state.folderId !== UNCATEGORIZED_ID && !folders.some((folder) => folder.id === state.folderId)) {
     state.folderId = null;
+  }
+  if (
+    state.laterFolderId &&
+    state.laterFolderId !== UNCATEGORIZED_ID &&
+    !folders.some((folder) => folder.id === state.laterFolderId)
+  ) {
+    state.laterFolderId = null;
   }
 
   if (state.selectedArticleId) {
@@ -1926,6 +2100,14 @@ async function reloadData() {
       resetSelection();
     } else if (!current.fullContentHtml && state.fullTextMode === 'full') {
       state.fullTextMode = 'feed';
+    } else if (
+      current.fullContentHtml &&
+      previousSelected &&
+      !previousSelected.fullContentHtml &&
+      state.fullTextMode === 'feed'
+    ) {
+      // popup 在后台补全稍后阅读正文后，当前打开的文章自动切到全文
+      state.fullTextMode = 'full';
     }
   }
   return true;
@@ -1937,7 +2119,7 @@ async function refreshAll() {
     toast('正在刷新订阅，请稍候…', 'info');
     return;
   }
-  if (!state.feeds.length) {
+  if (!state.feeds.some((feed) => !feed.builtin)) {
     toast('还没有订阅，先添加一个吧', 'info');
     return;
   }
@@ -2825,10 +3007,11 @@ function buildManageRow(feed, counts) {
 function renderManageModal() {
   if (!els.manageFeedList) return;
   const counts = getCounts();
-  const grouped = groupFeeds(state.feeds, state.folders);
+  const realFeeds = state.feeds.filter((feed) => !feed.builtin && feed.id !== READ_LATER_FEED_ID);
+  const grouped = groupFeeds(realFeeds, state.folders);
   if (els.manageSubtitle) {
-    els.manageSubtitle.textContent = state.feeds.length
-      ? `共 ${state.feeds.length} 个订阅 · ${counts.unread} 篇未读`
+    els.manageSubtitle.textContent = realFeeds.length
+      ? `共 ${realFeeds.length} 个订阅 · ${counts.unread} 篇未读`
       : '还没有订阅，从第一个开始吧。';
   }
 
@@ -2861,7 +3044,7 @@ function renderManageModal() {
     els.manageFeedList.appendChild(group);
   }
 
-  const empty = state.feeds.length === 0;
+  const empty = realFeeds.length === 0;
   els.manageFeedList.hidden = empty;
   if (els.manageEmpty) els.manageEmpty.hidden = !empty;
 }
@@ -3046,11 +3229,17 @@ function openDeleteFolderConfirm(folderId, { trigger = null } = {}) {
     toast('分组不存在或已被删除', 'error');
     return;
   }
-  const count = state.feeds.filter((feed) => feed.folderId === folderId).length;
+  const count = state.feeds.filter((feed) => !feed.builtin && feed.folderId === folderId).length;
+  const laterCount = state.articles.filter(
+    (article) => article.feedId === READ_LATER_FEED_ID && article.savedFolderId === folderId,
+  ).length;
+  const movedParts = [];
+  if (count) movedParts.push(`${count} 个订阅`);
+  if (laterCount) movedParts.push(`${laterCount} 篇稍后阅读`);
   openConfirm({
     title: '删除分组',
-    message: count
-      ? `删除分组「${folder.name}」后，其中的 ${count} 个订阅会移入「未分组」，文章不会被删除。`
+    message: movedParts.length
+      ? `删除分组「${folder.name}」后，其中的 ${movedParts.join('、')}会移入「未分组」，文章不会被删除。`
       : `确定要删除空分组「${folder.name}」吗？`,
     okLabel: '删除分组',
     danger: true,
@@ -3059,6 +3248,7 @@ function openDeleteFolderConfirm(folderId, { trigger = null } = {}) {
     onConfirm: async () => {
       await deleteFolder(folderId);
       if (state.folderId === folderId) state.folderId = null;
+      if (state.laterFolderId === folderId) state.laterFolderId = null;
       await reloadData();
       syncBadge();
       renderAll();
@@ -3386,7 +3576,7 @@ async function handleOpmlFile(file) {
 }
 
 async function exportOpml() {
-  if (!state.feeds.length) {
+  if (!state.feeds.some((feed) => !feed.builtin)) {
     toast('还没有可导出的订阅', 'info');
     return;
   }
@@ -3801,6 +3991,11 @@ function bindStaticEvents() {
       toggleFolderCollapse(caret.dataset.folderToggle);
       return;
     }
+    const laterRow = target.closest('[data-testid="later-group-item"]');
+    if (laterRow instanceof HTMLElement) {
+      selectLater(laterRow.dataset.folderId || null);
+      return;
+    }
     const folderRow = target.closest('[data-testid="folder-item"], [data-testid="uncategorized-item"]');
     if (folderRow instanceof HTMLElement) {
       selectFolder(folderRow.dataset.folderId);
@@ -3817,7 +4012,9 @@ function bindStaticEvents() {
     if (!(target instanceof HTMLElement)) return;
     if (!target.matches('.folder-row, .feed-row')) return;
     event.preventDefault();
-    if (target.dataset.testid === 'folder-item' || target.dataset.testid === 'uncategorized-item') {
+    if (target.dataset.testid === 'later-group-item') {
+      selectLater(target.dataset.folderId || null);
+    } else if (target.dataset.testid === 'folder-item' || target.dataset.testid === 'uncategorized-item') {
       selectFolder(target.dataset.folderId);
     } else if (target.dataset.testid === 'feed-item') {
       selectFeed(target.dataset.feedId);
@@ -3865,6 +4062,7 @@ function bindStaticEvents() {
   els.starBtn?.addEventListener('click', () => toggleStar());
   els.readToggleBtn?.addEventListener('click', () => toggleRead());
   els.fulltextBtn?.addEventListener('click', () => handleFulltextClick());
+  els.removeLaterBtn?.addEventListener('click', () => openRemoveLaterConfirm());
   els.openOriginal?.addEventListener('click', () => openOriginal());
   els.fontDecrease?.addEventListener('click', () => changeFontSize(-1));
   els.fontIncrease?.addEventListener('click', () => changeFontSize(1));
@@ -3922,9 +4120,13 @@ async function applyUrlParams() {
   }
   const folderParam = params.get('folder');
   if (!state.feedId && folderParam && (folderParam === UNCATEGORIZED_ID || getFolderById(folderParam))) {
-    state.folderId = folderParam;
-    state.feedId = null;
-    if (!view) state.view = 'all';
+    if (state.view === 'read_later') {
+      state.laterFolderId = folderParam;
+    } else {
+      state.folderId = folderParam;
+      state.feedId = null;
+      if (!view) state.view = 'all';
+    }
   }
 
   const articleParam = params.get('article');

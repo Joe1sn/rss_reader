@@ -223,21 +223,81 @@ async function main() {
     shots.push(await takeScreenshot(page, '06-settings.png', { timeout: 30000 }));
     await closeModal(page, 'settings-close', 'settings-modal');
 
-    // ── 7. 弹窗（popup）浅色 ─────────────────────────────────────────────
+    // ── 7. 弹窗（popup）：模拟停留在文章网页，选择分组加入稍后阅读并缓存正文 ──
+    const laterArticle = {
+      url: `${server.url}/articles/notes-on-solitude`,
+      title: '独处的笔记：与自己好好吃一顿饭',
+    };
     const popup = await openPopup(context, extensionId, { viewport: { width: 380, height: 600 } });
     await waitFor(async () => (await popup.locator('[data-testid="popup-article-item"]').count()) >= 3, {
       timeout: 10000,
       label: 'popup 最近未读加载',
     });
+    // 以普通页面方式打开 popup 时活动标签是扩展页；这里模拟真实场景中“当前停留在文章网页”
+    await popup.evaluate((target) => {
+      chrome.tabs.query = async () => [{ id: 4242, url: target.url, title: target.title }];
+      window.dispatchEvent(new Event('focus'));
+    }, laterArticle);
+    await waitFor(
+      async () => {
+        const title = await popup.locator('[data-testid="popup-later-page-title"]').first().innerText().catch(() => '');
+        const state = await popup.locator('[data-testid="popup-later-card"]').first().getAttribute('data-state');
+        return title.includes('独处的笔记') && state === 'ready';
+      },
+      { timeout: 12000, label: 'popup 识别当前文章网页' },
+    );
+    await popup.locator('[data-testid="popup-later-folder"]').first().selectOption('folder_read');
+    await popup.locator('[data-testid="popup-later-add-btn"]').first().click();
+    await waitFor(
+      async () => {
+        const state = await popup.locator('[data-testid="popup-later-card"]').first().getAttribute('data-state');
+        const hint = await popup.locator('[data-testid="popup-later-hint"]').first().innerText().catch(() => '');
+        return state === 'saved' && hint.includes('正文已缓存');
+      },
+      { timeout: 25000, label: 'popup 加入稍后阅读并缓存正文' },
+    );
     await waitForImages(popup);
-    await sleep(500);
+    await sleep(600);
     const popupFile = path.join(SHOT_DIR, '07-popup.png');
     await popup.locator('[data-testid="popup"]').first().screenshot({ path: popupFile, animations: 'disabled', timeout: 30000 });
     shots.push(popupFile);
     await popup.close();
     await page.bringToFront();
 
-    // ── 8. 窄屏阅读态 ────────────────────────────────────────────────────
+    // ── 8. 稍后阅读视图：按分组保存的文章、正文快照与移除按钮 ─────────────
+    await waitFor(
+      async () => {
+        const count = await page.locator('[data-testid="nav-read-later"]').first().innerText().catch(() => '');
+        return /1/.test(count);
+      },
+      { timeout: 10000, label: '阅读器稍后阅读计数更新为 1' },
+    );
+    await page.locator('[data-testid="nav-read-later"]').first().click();
+    await waitFor(
+      async () => (await page.locator('[data-testid="list-title"]').first().innerText()).includes('稍后阅读'),
+      { timeout: 8000, label: '进入稍后阅读视图' },
+    );
+    await waitFor(async () => (await page.locator('[data-testid="article-item"]').count()) === 1, {
+      timeout: 8000,
+      label: '稍后阅读列表显示 1 篇',
+    });
+    await page.locator('[data-testid="article-item"]').first().click();
+    await waitFor(
+      async () => (await page.locator('[data-testid="article-title"]').first().innerText()).includes('独处'),
+      { timeout: 12000, label: '阅读区显示稍后阅读文章' },
+    );
+    await waitFor(
+      async () => {
+        const text = await page.locator('[data-testid="article-content"]').first().innerText().catch(() => '');
+        return text.includes('独处的能力不是天生的');
+      },
+      { timeout: 12000, label: '稍后阅读文章正文快照渲染' },
+    );
+    await waitForImages(page);
+    await sleep(700);
+    shots.push(await takeScreenshot(page, '10-read-later.png', { timeout: 30000 }));
+
+    // ── 9. 窄屏阅读态 ────────────────────────────────────────────────────
     const mobile = await openReader(context, extensionId, { viewport: { width: 390, height: 844 } });
     await waitForReader(mobile);
     await mobile.locator('[data-testid="nav-all"]').first().click().catch(() => {});

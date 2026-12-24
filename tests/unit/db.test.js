@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { READ_LATER_FEED_ID } from '../../src/core/constants.js';
 import {
   bulkUpdateArticles,
   clearAllData,
@@ -136,6 +137,48 @@ test('分组 CRUD；删除分组后订阅移入未分组', async () => {
   assert.equal((await getFeed('f_1')).folderId, null);
   assert.equal((await getFeed('f_2')).folderId, 'folder_2');
   assert.equal((await getFeeds()).length, 3);
+});
+
+test('删除分组时，稍后阅读中保存到该分组的文章移入未分组且文章保留', async () => {
+  await saveFolder({ id: 'folder_later', name: '稍后读', order: 1, createdAt: 1 });
+  await putArticle({
+    id: 'saved_1',
+    feedId: READ_LATER_FEED_ID,
+    title: '保存到分组的网页',
+    link: 'https://example.com/a',
+    savedFolderId: 'folder_later',
+    publishedAt: 10,
+    read: 0,
+    starred: 0,
+  });
+  await putArticle({
+    id: 'saved_2',
+    feedId: READ_LATER_FEED_ID,
+    title: '未分组的网页',
+    link: 'https://example.com/b',
+    savedFolderId: null,
+    publishedAt: 20,
+    read: 0,
+    starred: 0,
+  });
+  await putArticle({
+    id: 'normal_1',
+    feedId: 'f_normal',
+    title: '普通文章',
+    link: 'https://example.com/c',
+    publishedAt: 30,
+    read: 0,
+    starred: 0,
+  });
+
+  const result = await deleteFolder('folder_later');
+  assert.equal(result.movedFeeds, 0);
+  assert.equal(result.movedLater, 1);
+  assert.equal(await getFolder('folder_later'), undefined);
+  assert.equal((await getArticle('saved_1')).savedFolderId, null);
+  assert.equal((await getArticle('saved_2')).savedFolderId, null);
+  assert.equal((await getArticle('normal_1')).savedFolderId, undefined);
+  assert.equal((await getAllArticles()).length, 3);
 });
 
 test('文章读取、更新、批量更新与计数索引', async () => {

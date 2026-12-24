@@ -74,6 +74,30 @@
       </header>
 
       <main class="main">
+        <section class="later-card" id="later-card" data-testid="popup-later-card" aria-labelledby="later-title">
+          <div class="later-head">
+            <span class="later-ico" id="later-ico" data-icon="bookmark" data-icon-size="16" aria-hidden="true"></span>
+            <div class="later-head-text">
+              <div class="later-title-row">
+                <h2 class="later-title" id="later-title">稍后阅读</h2>
+                <span class="later-host" id="later-page-host" data-testid="popup-later-page-host"></span>
+              </div>
+              <p class="later-page" id="later-page-title" data-testid="popup-later-page-title">正在读取当前页面…</p>
+            </div>
+          </div>
+          <div class="later-form">
+            <label class="later-select-wrap" for="later-folder">
+              <span class="later-select-label">分组</span>
+              <select class="later-select" id="later-folder" data-testid="popup-later-folder" aria-label="选择稍后阅读分组"></select>
+            </label>
+            <button type="button" class="later-btn" id="later-add-btn" data-testid="popup-later-add-btn">
+              <span class="later-btn-icon" id="later-add-icon" data-icon="bookmark" data-icon-size="14" aria-hidden="true"></span>
+              <span id="later-add-label">加入稍后阅读</span>
+            </button>
+          </div>
+          <p class="later-hint" id="later-hint" data-testid="popup-later-hint" role="status" aria-live="polite">选择一个分组，把当前页面存起来稍后再看。</p>
+        </section>
+
         <section class="recent" aria-labelledby="recent-title">
           <div class="section-head">
             <h2 class="section-title" id="recent-title">最近未读</h2>

@@ -39,6 +39,11 @@
             <span class="nav-label">全部文章</span>
             <span class="nav-count" data-count="all">0</span>
           </button>
+          <button type="button" class="nav-item" data-testid="nav-read-later" data-view="read_later">
+            <span class="ico" data-icon="bookmark" data-icon-size="17"></span>
+            <span class="nav-label">稍后阅读</span>
+            <span class="nav-count" data-count="read_later">0</span>
+          </button>
           <button type="button" class="nav-item" data-testid="nav-unread" data-view="unread">
             <span class="ico" data-icon="inbox" data-icon-size="17"></span>
             <span class="nav-label">未读</span>
@@ -146,6 +151,10 @@
           <button type="button" class="tool-btn" id="fulltext-btn" data-testid="fulltext-btn" aria-label="提取全文" title="提取全文" hidden>
             <span class="ico" id="fulltext-icon" data-icon="sparkles" data-icon-size="16"></span>
             <span class="toolbar-label" id="fulltext-label">提取全文</span>
+          </button>
+          <button type="button" class="tool-btn" id="remove-later-btn" data-testid="remove-later-btn" aria-label="移除稍后阅读" title="从稍后阅读中移除" hidden>
+            <span class="ico" data-icon="trash" data-icon-size="15"></span>
+            <span class="toolbar-label">移除</span>
           </button>
           <button type="button" class="tool-btn" id="open-original" data-testid="open-original" aria-label="打开原文" title="打开原文 (O)" hidden>
             <span class="ico" data-icon="external-link" data-icon-size="15"></span>

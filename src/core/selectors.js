@@ -3,12 +3,68 @@
  * 不访问数据库或 DOM，方便在页面与测试中复用。
  */
 
-import { UNCATEGORIZED_ID } from './constants.js';
+import {
+  READ_LATER_FEED_ID,
+  READ_LATER_TITLE,
+  UNCATEGORIZED_ID,
+  UNCATEGORIZED_LABEL,
+} from './constants.js';
 import { normalizeWhitespace, stripHtml } from './utils.js';
+
+/**
+ * 稍后阅读文章所属分组（解析到未分组 / 有效分组）。
+ * 仅对 feedId === READ_LATER_FEED_ID 的文章有意义。
+ */
+export function readLaterFolderId(article, folders = null) {
+  if (!article || article.feedId !== READ_LATER_FEED_ID) return null;
+  const raw = article.savedFolderId || '';
+  if (!raw) return UNCATEGORIZED_ID;
+  if (Array.isArray(folders)) {
+    if (!folders.some((folder) => folder.id === raw)) return UNCATEGORIZED_ID;
+  }
+  return raw;
+}
+
+/** 稍后阅读文章的所属分组名称（用于列表 / 阅读区标签）。 */
+export function getReadLaterGroupName(article, folders = []) {
+  const folderId = readLaterFolderId(article, folders);
+  if (!folderId || folderId === UNCATEGORIZED_ID) return UNCATEGORIZED_LABEL;
+  return folders.find((folder) => folder.id === folderId)?.name || UNCATEGORIZED_LABEL;
+}
+
+/** 生成内存中的“稍后阅读”虚拟订阅源；没有任何收藏页时返回 null。 */
+export function getReadLaterFeed(articles = []) {
+  const count = articles.filter((article) => article?.feedId === READ_LATER_FEED_ID).length;
+  if (!count) return null;
+  return {
+    id: READ_LATER_FEED_ID,
+    title: READ_LATER_TITLE,
+    url: '',
+    siteUrl: '',
+    description: '在文章网页点击扩展图标保存，稍后再看',
+    folderId: null,
+    color: '#c96f43',
+    builtin: true,
+    createdAt: 0,
+  };
+}
+
+/**
+ * 页面展示用的订阅源列表：在有稍后阅读文章时追加虚拟订阅源。
+ * 不写回数据库，因此不会出现在刷新、管理订阅或 OPML 中。
+ */
+export function withReadLaterFeed(feeds = [], articles = []) {
+  const list = Array.isArray(feeds) ? [...feeds] : [];
+  if (list.some((feed) => feed?.id === READ_LATER_FEED_ID)) return list;
+  const later = getReadLaterFeed(articles);
+  if (later) list.push(later);
+  return list;
+}
 
 /**
  * 统计全部 / 未读 / 收藏 / 已读数量，以及按订阅源、分组的数量。
  * 传入 folders 时，指向已删除分组的订阅会计入“未分组”。
+ * 稍后阅读文章按其 savedFolderId 归入分组（不按虚拟订阅源）。
  * @param {Array} feeds
  * @param {Array} articles
  * @param {Array} [folders]
@@ -24,11 +80,15 @@ export function computeCounts(feeds = [], articles = [], folders = null) {
   };
   const byFeed = {};
   const byFolder = {};
+  const laterByFolder = {};
+  const emptyBucket = () => ({ all: 0, unread: 0, starred: 0, read: 0 });
 
   for (const feed of feeds) {
-    byFeed[feed.id] = { all: 0, unread: 0, starred: 0, read: 0 };
+    byFeed[feed.id] = emptyBucket();
+    // 虚拟的稍后阅读源不参与分组初始化，避免把未分组计数虚增
+    if (feed.id === READ_LATER_FEED_ID || feed.builtin) continue;
     const folderId = resolveFolderId(feed);
-    if (!byFolder[folderId]) byFolder[folderId] = { all: 0, unread: 0, starred: 0, read: 0 };
+    if (!byFolder[folderId]) byFolder[folderId] = emptyBucket();
   }
 
   let unread = 0;
@@ -42,26 +102,37 @@ export function computeCounts(feeds = [], articles = [], folders = null) {
     else unread += 1;
     if (isStarred) starred += 1;
 
-    if (!byFeed[article.feedId]) {
-      byFeed[article.feedId] = { all: 0, unread: 0, starred: 0, read: 0 };
-    }
+    if (!byFeed[article.feedId]) byFeed[article.feedId] = emptyBucket();
     const feedCount = byFeed[article.feedId];
     feedCount.all += 1;
     if (isRead) feedCount.read += 1;
     else feedCount.unread += 1;
     if (isStarred) feedCount.starred += 1;
 
-    if (feedIds.has(article.feedId)) {
+    let folderId = null;
+    if (article.feedId === READ_LATER_FEED_ID) {
+      folderId = readLaterFolderId(article, folders);
+      if (!laterByFolder[folderId]) laterByFolder[folderId] = emptyBucket();
+      const laterCount = laterByFolder[folderId];
+      laterCount.all += 1;
+      if (isRead) laterCount.read += 1;
+      else laterCount.unread += 1;
+      if (isStarred) laterCount.starred += 1;
+    } else if (feedIds.has(article.feedId)) {
       const feed = feedMap.get(article.feedId);
-      const folderId = resolveFolderId(feed);
-      if (!byFolder[folderId]) byFolder[folderId] = { all: 0, unread: 0, starred: 0, read: 0 };
-      const folderCount = byFolder[folderId];
-      folderCount.all += 1;
-      if (isRead) folderCount.read += 1;
-      else folderCount.unread += 1;
-      if (isStarred) folderCount.starred += 1;
+      if (feed?.builtin) continue;
+      folderId = resolveFolderId(feed);
     }
+    if (!folderId) continue;
+    if (!byFolder[folderId]) byFolder[folderId] = emptyBucket();
+    const folderCount = byFolder[folderId];
+    folderCount.all += 1;
+    if (isRead) folderCount.read += 1;
+    else folderCount.unread += 1;
+    if (isStarred) folderCount.starred += 1;
   }
+
+  const readLater = byFeed[READ_LATER_FEED_ID] || emptyBucket();
 
   return {
     all: articles.length,
@@ -70,18 +141,20 @@ export function computeCounts(feeds = [], articles = [], folders = null) {
     read,
     byFeed,
     byFolder,
+    readLater,
+    laterByFolder,
   };
 }
 
-/** 将订阅源按分组整理；指向已删除分组的订阅归入未分组。 */
+/** 将订阅源按分组整理；指向已删除分组的订阅归入未分组。虚拟的稍后阅读源不进入订阅树。 */
 export function groupFeeds(feeds = [], folders = []) {
   const sortedFolders = [...folders].sort(
     (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || String(a.name).localeCompare(String(b.name), 'zh-Hans-CN'),
   );
   const validFolderIds = new Set(sortedFolders.map((folder) => folder.id));
-  const sortedFeeds = [...feeds].sort((a, b) =>
-    String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN'),
-  );
+  const sortedFeeds = [...feeds]
+    .filter((feed) => feed?.id !== READ_LATER_FEED_ID && !feed?.builtin)
+    .sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN'));
 
   return {
     folders: sortedFolders.map((folder) => ({
@@ -93,7 +166,9 @@ export function groupFeeds(feeds = [], folders = []) {
 }
 
 function articleSearchText(article, feedMap) {
-  const feedTitle = feedMap.get(article.feedId)?.title || '';
+  const feedTitle =
+    feedMap.get(article.feedId)?.title ||
+    (article.feedId === READ_LATER_FEED_ID ? READ_LATER_TITLE : '');
   const contentText = article.contentText || stripHtml(article.contentHtml || '');
   return normalizeWhitespace(
     [
@@ -132,16 +207,26 @@ export function sortArticles(articles = [], order = 'newest') {
  * 按当前视图、订阅源 / 分组与搜索词筛选文章。
  * @param {Array} articles
  * @param {object} options
- * @param {'all'|'unread'|'starred'|'read'} [options.view]
+ * @param {'all'|'unread'|'starred'|'read'|'read_later'} [options.view]
  * @param {string|null} [options.feedId]
  * @param {string|null} [options.folderId]
+ * @param {string|null} [options.laterFolderId] 仅稍后阅读视图中按分组筛选
  * @param {Array} [options.feeds]
  * @param {Array} [options.folders] 传入时，指向已删除分组的订阅归入“未分组”
  * @param {string} [options.query]
  * @param {'newest'|'oldest'} [options.sort]
  */
 export function filterArticles(articles = [], options = {}) {
-  const { view = 'all', feedId = null, folderId = null, feeds = [], folders = null, query = '', sort = 'newest' } = options;
+  const {
+    view = 'all',
+    feedId = null,
+    folderId = null,
+    laterFolderId = null,
+    feeds = [],
+    folders = null,
+    query = '',
+    sort = 'newest',
+  } = options;
   const feedMap = new Map(feeds.map((feed) => [feed.id, feed]));
 
   let allowedFeedIds = null;
@@ -150,6 +235,7 @@ export function filterArticles(articles = [], options = {}) {
     allowedFeedIds = new Set(
       feeds
         .filter((feed) => {
+          if (feed?.id === READ_LATER_FEED_ID || feed?.builtin) return false;
           if (!feed.folderId) return folderId === UNCATEGORIZED_ID;
           if (validFolderIds && !validFolderIds.has(feed.folderId)) return folderId === UNCATEGORIZED_ID;
           return feed.folderId === folderId;
@@ -159,8 +245,17 @@ export function filterArticles(articles = [], options = {}) {
   }
 
   const filtered = articles.filter((article) => {
+    if (view === 'read_later' && article.feedId !== READ_LATER_FEED_ID) return false;
     if (feedId && article.feedId !== feedId) return false;
-    if (allowedFeedIds && !allowedFeedIds.has(article.feedId)) return false;
+    if (folderId) {
+      // 普通分组视图：包含该分组的订阅文章 + 保存到该分组的稍后阅读文章
+      const inFolder =
+        article.feedId === READ_LATER_FEED_ID
+          ? readLaterFolderId(article, folders) === folderId
+          : Boolean(allowedFeedIds && allowedFeedIds.has(article.feedId));
+      if (!inFolder) return false;
+    }
+    if (laterFolderId && readLaterFolderId(article, folders) !== laterFolderId) return false;
     if (view === 'unread' && article.read) return false;
     if (view === 'starred' && !article.starred) return false;
     if (view === 'read' && !article.read) return false;

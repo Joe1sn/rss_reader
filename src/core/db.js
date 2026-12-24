@@ -10,7 +10,7 @@
  * read / starred 使用 0 / 1 数字，便于建立 IndexedDB 索引（布尔值不能作为键）。
  */
 
-import { DB_NAME, DB_VERSION, STORE } from './constants.js';
+import { DB_NAME, DB_VERSION, READ_LATER_FEED_ID, STORE } from './constants.js';
 
 let dbPromise = null;
 
@@ -278,13 +278,15 @@ export async function updateFolder(id, patch = {}) {
 export async function deleteFolder(folderId) {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE.FEEDS, STORE.FOLDERS], 'readwrite');
+    const tx = db.transaction([STORE.FEEDS, STORE.FOLDERS, STORE.ARTICLES], 'readwrite');
     const feeds = tx.objectStore(STORE.FEEDS);
     const folders = tx.objectStore(STORE.FOLDERS);
+    const articles = tx.objectStore(STORE.ARTICLES);
     let movedFeeds = 0;
+    let movedLater = 0;
+    const now = Date.now();
     const request = feeds.getAll();
     request.onsuccess = () => {
-      const now = Date.now();
       for (const feed of request.result || []) {
         if (feed.folderId === folderId) {
           feeds.put({ ...feed, folderId: null, updatedAt: now });
@@ -293,8 +295,19 @@ export async function deleteFolder(folderId) {
       }
     };
     request.onerror = () => reject(request.error);
+    // 稍后阅读里保存到该分组的文章移入“未分组”，文章本身保留
+    const articleRequest = articles.getAll();
+    articleRequest.onsuccess = () => {
+      for (const article of articleRequest.result || []) {
+        if (article.feedId === READ_LATER_FEED_ID && article.savedFolderId === folderId) {
+          articles.put({ ...article, savedFolderId: null });
+          movedLater += 1;
+        }
+      }
+    };
+    articleRequest.onerror = () => reject(articleRequest.error);
     folders.delete(folderId);
-    tx.oncomplete = () => resolve({ movedFeeds });
+    tx.oncomplete = () => resolve({ movedFeeds, movedLater });
     tx.onerror = () => reject(tx.error || new Error('删除分组失败'));
     tx.onabort = () => reject(tx.error || new Error('删除分组已中止'));
   });

@@ -9,10 +9,11 @@
 核心用户流程：
 
 1. 首次打开：看到欢迎页 / 空状态，点击「添加订阅」，输入 RSS 地址或网站地址，自动发现订阅源并预览，选择分组后订阅。
-2. 阅读：在阅读器（三栏：订阅侧栏在左 / 阅读区居中 / 文章列表在右）中浏览、搜索、筛选未读/收藏/已读，点击文章阅读；支持提取全文、调整字号、切换主题、收藏、标记已读/未读、打开原文。
+2. 阅读：在阅读器（三栏：订阅侧栏在左 / 阅读区居中 / 文章列表在右）中浏览、搜索、筛选未读/收藏/已读/稍后阅读，点击文章阅读；支持提取全文、调整字号、切换主题、收藏、标记已读/未读、打开原文。
 3. 更新：后台按设定间隔自动刷新全部订阅（`chrome.alarms`），也可手动刷新；新文章写入 IndexedDB，角标显示未读数，可选系统通知；页面实时刷新。
 4. 管理：编辑订阅标题与分组、删除订阅、刷新单个订阅、创建/重命名/删除分组、OPML 导入导出、设置（刷新间隔、通知、阅读偏好、主题）、清理数据。
-5. 弹窗：点击工具栏图标查看未读数与最近未读文章，快速刷新、打开阅读器、添加订阅、订阅当前页面。
+5. 稍后阅读：停留在文章网页时点击工具栏图标，在 popup 选择分组（默认未分组）保存当前页面；扩展保存链接并缓存正文快照，阅读器可按「稍后阅读」总览、按保存分组或普通分组查看，并可移除。
+6. 弹窗：点击工具栏图标查看未读数与最近未读文章，快速刷新、打开阅读器、添加订阅、订阅当前页面，以及稍后阅读当前页面。
 
 视觉方向：**纸感暖白 × 森林绿 × 陶土橙**。侧栏深森林绿，阅读区米白纸张质感，文章列表暖白置于阅读区右侧以让文章栏居中（详见第 5 节）；阅读区排版参考 Typora 的 Pixyll 主题（Merriweather 正文 / Lato 标题），界面使用无衬线字体；克制、安静、有编辑感，避免“后台管理系统”风格。
 
@@ -105,10 +106,19 @@ README.md                         # lead
   fullContentByline: '',
   fullContentFetchedAt: 0,
   fullContentError: '',
+  // 稍后阅读专用字段（仅 feedId === '__read_later__' 的文章使用）
+  savedAt: 1760000000000,      // 保存时间
+  savedFolderId: 'folder_x' | null, // 保存时选择的分组；null = 未分组
 }
 ```
 
 **去重规则**：文章 ID 由 `makeArticleId(feedId, {guid, link, title, publishedAt})` 生成。刷新时已存在的文章必须保留 `read` / `starred` / `readAt` 以及已缓存的全文内容；只更新标题、摘要、正文、发布时间等订阅源字段。新文章 `read=0, starred=0`。
+
+**稍后阅读（read later）**：
+- 使用保留 feedId `READ_LATER_FEED_ID = '__read_later__'`、标题 `READ_LATER_TITLE = '稍后阅读'`；文章 ID 由 `makeArticleId(READ_LATER_FEED_ID, {guid: normalizedUrl, link: normalizedUrl, ...})` 生成，同一 URL 重复保存只更新 `savedFolderId` / 标题，不新增文章。
+- 只写入 `articles` 表，**不创建 Feed 记录**，因此刷新、管理订阅、OPML 天然感知不到它；页面用 `withReadLaterFeed(feeds, articles)` 在内存中追加虚拟 Feed（`builtin: true`, `color: '#c96f43'`），`groupFeeds` 会忽略它。
+- `savedFolderId` 指向分组 id 或 null；分组被删除时 `deleteFolder` 把这些文章改回 null（未分组），选择器也做兜底。
+- 首页正文快照存于 `fullContent*`；`contentHtml` / `contentText` 保留简短摘要，便于全文 / 摘要切换。popup 通过 Readability 在保存后补全正文并调用 `enrichReadLater`；失败时保留链接，阅读器打开时按普通自动全文流程重试。
 
 ### 3.3 Folder（`folders` store，keyPath `id`）
 
@@ -138,7 +148,7 @@ README.md                         # lead
 ```js
 openDatabase(), closeDatabase(), resetDatabase()
 getFeeds(), getFeed(id), saveFeed(feed), saveFeeds(feeds), updateFeed(id, patch), deleteFeed(id)
-getFolders(), getFolder(id), saveFolder(folder), updateFolder(id, patch), deleteFolder(id) // 删除分组后其订阅移入未分组
+getFolders(), getFolder(id), saveFolder(folder), updateFolder(id, patch), deleteFolder(id) // 删除分组后其订阅与保存到该分组的稍后阅读文章移入未分组，返回 { movedFeeds, movedLater }
 getAllArticles(), getArticle(id), getArticlesByFeed(feedId), getArticlesByIds(ids)
 putArticle(article), putArticles(articles), saveFeedWithArticles(feed, articles)
 updateArticle(id, patch), bulkUpdateArticles(ids, patch), deleteArticles(ids), deleteArticlesByFeed(feedId)
@@ -155,14 +165,23 @@ getMeta(key), setMeta(key, value), getAllMeta(), clearAllData()
 
 ```js
 computeCounts(feeds, articles, folders?)
-// -> { all, unread, starred, read, byFeed: { [feedId]: {all,unread,starred,read} }, byFolder: { [folderId|'__uncategorized__']: {...} } }
+// -> { all, unread, starred, read, readLater, byFeed: {...}, byFolder: {...}, laterByFolder: {...} }
 // 传入 folders 时，指向已删除分组的订阅计入 __uncategorized__；不传时按 feed.folderId 原样分组。
+// 稍后阅读文章按 savedFolderId 计入 byFolder / laterByFolder（虚拟 Feed 不参与分组初始化）。
 
 groupFeeds(feeds, folders)
 // -> { folders: [{ ...folder, feeds: [...] }], uncategorized: [...] }
+// 自动忽略 READ_LATER_FEED_ID / builtin 虚拟来源。
 
-filterArticles(articles, { view, feedId, folderId, feeds, folders, query, sort })
-// view: 'all' | 'unread' | 'starred' | 'read'；传入 folders 才能正确筛选“未分组”（含指向已删除分组的订阅）；返回排序后的新数组
+filterArticles(articles, { view, feedId, folderId, laterFolderId, feeds, folders, query, sort })
+// view: 'all' | 'unread' | 'starred' | 'read' | 'read_later'；
+// folderId 视图包含该分组的订阅文章 + 保存到该分组的稍后阅读文章；
+// laterFolderId 仅供 read_later 视图按保存分组筛选；传入 folders 才能正确筛选“未分组”；返回排序后的新数组。
+
+withReadLaterFeed(feeds, articles) // 有稍后阅读文章时追加虚拟来源；无则原样返回新数组
+getReadLaterFeed(articles)
+readLaterFolderId(article, folders?) // 解析保存分组，缺失/已删除 → UNCATEGORIZED_ID；非稍后阅读返回 null
+getReadLaterGroupName(article, folders) // 分组名或“未分组”
 
 sortArticles(articles, order)
 findNeighborArticle(list, currentId, direction) // direction: 1 下一篇 / -1 上一篇；没有则 null
@@ -195,10 +214,13 @@ matchesQuery(article, query, feedMap)
 | `SYNC_BADGE` | `{}` | `{ unread }` |
 | `GET_REFRESH_STATE` | `{}` | `{ refreshing, lastRefreshAt, lastSummary }` |
 | `OPEN_READER` | `{ query?: string }` | `{ opened: true }` |
+| `ADD_READ_LATER` | `{ url, title?, folderId?: string\|'__uncategorized__'\|null }` | `{ article, alreadyExists, updated, folderId }`；同一 URL 再次调用只更新标题 / 分组，保留已读 / 收藏 / 正文缓存；不创建 Feed |
+| `ENRICH_READ_LATER` | `{ articleId, title?, contentHtml, contentText?, excerpt?, byline?, fetchedAt? }` | `{ article }`；写入 `fullContent*`、摘要、作者、首图、阅读时长；`contentHtml` 为空或文章不存在则报错 |
+| `REMOVE_READ_LATER` | `{ articleId }` | `{ removed: true, articleId }`；只允许删除 `feedId === __read_later__` 的文章，删除后同步角标 |
 
 后台广播（`chrome.runtime.sendMessage`，页面通过 `onBackgroundEvent` 监听）：
 
-- `{ type:'dataChanged', payload:{ reason:'refresh'|'add'|'import'|'startup', summary? } }`：数据有变化，页面应重新读取 DB 并刷新 UI。**注意：后台不要向自己发送导致循环。**
+- `{ type:'dataChanged', payload:{ reason:'refresh'|'add'|'import'|'startup'|'readLater', summary?, action?, articleId?, folderId? } }`：数据有变化，页面应重新读取 DB 并刷新 UI。**注意：后台不要向自己发送导致循环。** `readLater` 的 `action` 为 `added` / `updated` / `enriched` / `removed`。
 - `{ type:'refreshState', payload:{ refreshing: boolean } }`：刷新开始/结束，页面可更新刷新按钮状态。
 
 **重要约定**：
@@ -209,7 +231,8 @@ matchesQuery(article, query, feedMap)
 - `REFRESH_ALL` 内部按有限并发抓取；单个源失败不使整体失败，错误写入 `feed.lastError` 并在结果中返回。
 - 后台在 `onInstalled` 时创建定时刷新（按 `refreshInterval`）与右键菜单，并打开欢迎页（`reader.html?welcome=1`）；`onStartup` 时确保定时器存在。
 - 定时刷新发现新文章且 `notifyNewArticles` 为 true 时发系统通知（仅一次汇总通知，点击打开阅读器）。
-- 角标显示未读总数（>99 显示 `99+`，0 清空）。
+- 角标显示未读总数（>99 显示 `99+`，0 清空）；稍后阅读的未读文章也计入。
+- 稍后阅读由 `ADD_READ_LATER` 立即保存链接并发 `dataChanged`（reason `readLater`）；popup 随后在页面侧 `fetchFullText` 提取正文，再发 `ENRICH_READ_LATER`。`REMOVE_READ_LATER` 删除文章并广播。`ENRICH_READ_LATER` 失败时链接已保留，阅读器打开时会按自动全文流程重试。
 
 ### 4.7 Feed 解析模块（feed-engine）
 
@@ -330,8 +353,9 @@ export async function fetchFullText(url, { fetchImpl = fetch, timeoutMs = FULLTE
 
 - 启动加载：并行读取 `getFeeds()`, `getFolders()`, `getAllArticles()`, `getSettings()`, `getMeta('lastRefreshAt')`；展示加载骨架或占位，随后渲染。
 - 当前视图状态：`view`（all/unread/starred/read）、`feedId`、`folderId`、`query`、`sort`、`selectedArticleId`、`fullTextMode`（'full'|'feed'）、`fullTextLoading`、`fullTextError`、`settings`、`refreshing`。
-- 侧栏导航：全部文章（总数）、未读（未读数）、收藏（收藏数）、已读（已读数）；点击切换 view 并清空 feed/folder 选择。
-- 分组/订阅：使用 `groupFeeds(feeds, folders)`；分组可折叠（默认展开），显示未读数；点击分组筛选该分组文章；点击订阅筛选该订阅文章。当前选中项高亮。
+- 侧栏导航：全部文章（总数）、稍后阅读（保存总数）、未读（未读数）、收藏（收藏数）、已读（已读数）；点击切换 view 并清空 feed/folder/laterFolder 选择。
+- 分组/订阅：使用 `groupFeeds(feeds, folders)`（自动忽略虚拟的稍后阅读源）；分组可折叠（默认展开），显示未读数（含保存到该分组的稍后阅读）；点击分组筛选该分组文章（订阅文章 + 保存到该分组的稍后阅读文章）；点击订阅筛选该订阅文章。当前选中项高亮。
+- 稍后阅读分组行：侧栏每个有保存页的分组（及“未分组”）下追加一行 `later-group-item`（带 `data-folder-id`，图标为书签，计数为保存总数），点击只查看该分组的稍后阅读文章；选中时 `state.view='read_later'`、`state.laterFolderId=folderId`。普通分组行下无保存页时不显示该行；即使分组没有订阅、只有保存页，分组行仍显示。
 - 订阅行悬停/聚焦显示 `⋯` 菜单：编辑订阅、立即刷新、删除订阅。分组行显示 `⋯`：重命名、删除分组。分组标题旁 `+` 新建分组。
 - 添加订阅：侧栏顶部/底部「添加订阅」按钮打开 `add-feed-modal`。
   - 输入 URL（支持 RSS/Atom/JSON Feed 地址或网站地址）→ 点击「检测订阅源」/回车 → `PROBE_FEED`。
@@ -359,7 +383,7 @@ export async function fetchFullText(url, { fetchImpl = fetch, timeoutMs = FULLTE
   - 「全部标为已读」：作用于当前筛选后的列表中的未读文章；`bulkUpdateArticles(ids, {read:1, readAt: Date.now()})`；toast「已将 N 篇标为已读」+「撤销」按钮（恢复为未读）；无未读时禁用或提示。
 - 阅读区：
   - 空状态：没有选中文章时显示优雅的引导（品牌/提示「选一篇文章，开始阅读」/快捷键提示）；无订阅时显示欢迎 onboarding（见下）。
-  - 选中文章：显示订阅名（带颜色圆点）、标题、作者（如有）、发布日期、阅读时长、收藏按钮、已读/未读切换按钮、打开原文按钮、字号 A-/A+、主题切换按钮（浅色/深色/跟随系统循环或下拉）、返回列表按钮（窄屏）。
+  - 选中文章：显示订阅名（带颜色圆点；稍后阅读显示「稍后阅读 · 分组名」）、标题、作者（如有）、发布日期、阅读时长、收藏按钮、已读/未读切换按钮、打开原文按钮、字号 A-/A+、主题切换按钮（浅色/深色/跟随系统循环或下拉）、返回列表按钮（窄屏）。稍后阅读文章额外显示「移除」按钮，点击经确认弹窗后调用 `REMOVE_READ_LATER`，删除本地文章并自动打开相邻文章（若正在阅读）。
   - 正文渲染：若有 `fullContentHtml` 且 `fullTextMode==='full'` 用全文；否则用 `sanitizeArticleHtml(article.contentHtml || '<p>'+escape(article.summary)+'</p>', {baseUrl: article.link})`。渲染后给图片绑定 error 处理（隐藏坏图）；给链接确保 target/rel；对 `pre > code` 调用 `vendor/highlight.js` 的 `highlightElement` 做语法高亮（优先 `language-*` 提示，无提示时自动识别；自动识别置信度过低则恢复纯文本），设置 `pre[data-lang]` 显示语言标签；可对长代码块跳过自动识别。
   - 全文提取：
     - 若 `settings.autoFetchFullText` 且当前无 `fullContentHtml` 且 `contentText.length < FULLTEXT_MIN_LENGTH` 且 `article.link`：打开后自动调用 `fetchFullText(article.link)`；显示「正在提取全文…」轻量状态；成功后写入 DB（`fullContentHtml/Text/Title/Byline/FetchedAt/Error:''`），切换到全文并重渲染；失败则保留订阅源内容并显示温和提示（toast 或正文上方提示），写入 `fullContentError`，本次会话不无限重试。
@@ -379,7 +403,7 @@ export async function fetchFullText(url, { fetchImpl = fetch, timeoutMs = FULLTE
 - 键盘：`j/k/m/s/o/r///?/Esc`；在 input/textarea/select/contenteditable 聚焦时不触发单键快捷键（Esc 仍可关闭弹窗/清空搜索）；`/` 聚焦搜索；`Esc` 依次关闭弹窗、退出搜索/窄屏阅读；`?` 打开快捷键。
 - Toast：`#toast-region`，支持 success/error/info、自动消失（约 3.5s）、可带一个操作按钮（撤销）；同时最多显示 3 条；使用 `aria-live="polite"`。
 - 弹窗通用：打开时焦点进入弹窗，Esc/遮罩/关闭按钮关闭，关闭后焦点回到触发按钮；打开时锁定背景滚动（可选）；同一时间只打开一个弹窗。
-- URL 参数：`article=<id>` 选中文章；`view=all|unread|starred|read`；`feed=<id>`；`folder=<id>`；`add=<url>` 打开添加弹窗并自动探测（`add=1` 时只打开弹窗）；`manage=1` 打开管理订阅；`settings=1` 打开设置；`welcome=1` 空状态欢迎。
+- URL 参数：`article=<id>` 选中文章；`view=all|unread|starred|read|read_later`；`feed=<id>`；`folder=<id>`（`view=read_later` 时作为稍后阅读分组筛选）；`add=<url>` 打开添加弹窗并自动探测（`add=1` 时只打开弹窗）；`manage=1` 打开管理订阅；`settings=1` 打开设置；`welcome=1` 空状态欢迎。
 - 空状态 / onboarding：
   - 无订阅时：阅读区显示欢迎 hero：品牌标志、标题（例如「把世界，收进一个安静的角落」）、说明、主按钮「添加第一个订阅」、次按钮「导入 OPML」、推荐订阅卡片（来自 `SUGGESTED_FEEDS`，点击预填并探测）；列表区显示简洁引导。
   - 有订阅但当前视图无文章：列表区空状态（文案来自 `VIEW_META` 或搜索无结果），阅读区显示选中提示或保持空状态。
@@ -390,9 +414,9 @@ export async function fetchFullText(url, { fetchImpl = fetch, timeoutMs = FULLTE
 QA 依赖以下选择器（其他可自行增加）：
 
 - 根：`reader-app`
-- 侧栏：`sidebar`、`nav-all`、`nav-unread`、`nav-starred`、`nav-read`、`add-feed-btn`、`manage-feeds-btn`、`settings-btn`、`sidebar-toggle`、`feed-item`（每个订阅行带 `data-feed-id`）、`folder-item`（带 `data-folder-id`）、`new-folder-btn`
+- 侧栏：`sidebar`、`nav-all`、`nav-read-later`、`nav-unread`、`nav-starred`、`nav-read`、`add-feed-btn`、`manage-feeds-btn`、`settings-btn`、`sidebar-toggle`、`feed-item`（每个订阅行带 `data-feed-id`）、`folder-item`（带 `data-folder-id`）、`later-group-item`（带 `data-folder-id`，稍后阅读分组快捷行）、`new-folder-btn`
 - 列表：`article-list`、`article-item`（带 `data-article-id`）、`list-title`、`search-input`、`search-clear`、`refresh-btn`、`mark-all-read-btn`、`sort-btn`、`list-empty`
-- 阅读区：`reader-pane`、`article-title`、`article-content`、`article-feed`、`article-date`、`article-reading-time`、`star-btn`、`read-toggle-btn`、`open-original`、`fulltext-btn`、`font-decrease`、`font-increase`、`theme-toggle`、`back-to-list`、`reader-empty`、`onboarding`、`onboarding-add-btn`、`onboarding-import-btn`、`suggestion-item`（带 `data-suggestion-id`）
+- 阅读区：`reader-pane`、`article-title`、`article-content`、`article-feed`、`article-date`、`article-reading-time`、`star-btn`、`read-toggle-btn`、`remove-later-btn`（仅稍后阅读文章显示）、`open-original`、`fulltext-btn`、`font-decrease`、`font-increase`、`theme-toggle`、`back-to-list`、`reader-empty`、`onboarding`、`onboarding-add-btn`、`onboarding-import-btn`、`suggestion-item`（带 `data-suggestion-id`）
 - 添加弹窗：`add-feed-modal`、`feed-url-input`、`probe-feed-btn`、`feed-candidates`、`candidate-item`、`feed-preview`、`feed-folder-select`、`confirm-add-feed`、`add-feed-error`、`add-feed-close`、`add-modal-import-btn`、`new-folder-inline`（可选）
 - 管理弹窗：`manage-feeds-modal`、`manage-feed-row`（带 `data-feed-id`）、`manage-add-btn`、`manage-import-btn`、`manage-export-btn`、`manage-feed-edit`、`manage-feed-delete`、`manage-feed-refresh`、`manage-modal-close`
 - 编辑订阅：`edit-feed-modal`、`edit-feed-title`、`edit-feed-folder`、`edit-feed-save`、`edit-feed-cancel`
@@ -408,10 +432,16 @@ QA 会以这些 testid 编写端到端测试；如某个 testid 确实不合理�
 - 尺寸约 380px 宽；高度随内容（约 520–600px）；使用 `tokens.css` 与 `popup.css`；主题跟随 `settings.theme` 与系统。
 - 结构：
   - 顶部深森林绿品牌区：logo + “拾光 RSS” + 主题切换/设置入口；展示未读总数（大数字）与订阅数；刷新按钮（旋转状态）。
-  - 最近未读列表（最多 5 篇）：未读圆点、标题（2 行）、订阅名 + 相对时间；点击用 `chrome.tabs.create` 打开 `reader.html?article=<id>`；无未读时显示「今天的文章都读完了」或最近文章；无订阅时显示引导。
+  - **稍后阅读卡片**（`popup-later-card`，最近未读列表上方）：
+    - 通过 `chrome.tabs.query({active:true,currentWindow:true})` 读取当前标签页 URL / 标题；仅 http/https 可保存。直接以普通页面打开 popup 时活动标签是扩展页，卡片显示不可用状态并给出提示；窗口重新获得焦点时重新读取（便于调试与截图）。
+    - 分组件：标题（当前页面标题）、域名、分组下拉（第一项固定为「未分组」，随后为按 order / 名称排序的分组）、按钮、提示行。
+    - 默认选中「未分组」；若当前 URL 已在稍后阅读中，默认选中其已保存分组，按钮显示「已加入稍后阅读」（禁用，正文已缓存时）/「保存正文」（未缓存时，可重试补全）；改选其他分组后按钮变为「更新分组」。
+    - 点击保存：先调用 `ADD_READ_LATER` 立即落库（不阻塞于正文提取），成功后 `loadData` 并 toast；随后调用 `fetchFullText(url, {timeoutMs:12000})` 提取正文，再调用 `ENRICH_READ_LATER` 保存快照。提取失败只保留链接，提示「正文将在打开文章时自动提取」，阅读器打开时按普通自动全文流程重试。
+    - 状态文案：正在保存… / 保存正文… / 已加入稍后阅读 / 更新分组 / 保存正文；`data-state` 取 `loading | unavailable | ready | saved | move` 供测试与样式使用。
+  - 最近未读列表（最多 5 篇）：未读圆点、标题（2 行）、订阅名 + 相对时间；稍后阅读文章也会出现在最近未读中，来源显示「稍后阅读」；点击用 `chrome.tabs.create` 打开 `reader.html?article=<id>`；无未读时显示「今天的文章都读完了」或最近文章；无订阅时显示引导。
   - 快捷操作：主按钮「打开阅读器」；「添加订阅」（打开 `reader.html?add=1`）；「管理订阅」（`reader.html?manage=1`）；「订阅当前页面」（用 `chrome.tabs.query({active:true,currentWindow:true})` 获取当前标签 URL；仅 http/https；打开 `reader.html?add=<encoded>`；若拿不到 URL 则 toast 提示；需要 `activeTab` 权限，已配置）。底部显示最近更新时间。
   - 监听 `dataChanged` 事件并刷新；刷新按钮调用 `REFRESH_ALL`；完成后更新；错误 toast。
-- 必须的 `data-testid`：`popup`、`popup-unread-count`、`popup-feed-count`、`popup-refresh-btn`、`popup-article-list`、`popup-article-item`（带 `data-article-id`）、`open-reader-btn`、`popup-add-feed-btn`、`popup-manage-btn`、`popup-subscribe-tab-btn`、`popup-theme-btn`、`popup-empty`、`popup-toast`。
+- 必须的 `data-testid`：`popup`、`popup-unread-count`、`popup-feed-count`、`popup-refresh-btn`、`popup-article-list`、`popup-article-item`（带 `data-article-id`）、`open-reader-btn`、`popup-add-feed-btn`、`popup-manage-btn`、`popup-subscribe-tab-btn`、`popup-theme-btn`、`popup-empty`、`popup-toast`；稍后阅读：`popup-later-card`、`popup-later-page-title`、`popup-later-page-host`、`popup-later-folder`、`popup-later-add-btn`、`popup-later-hint`。
 - 不允许内联脚本/事件；所有动态文本用 `textContent`；打开链接前校验 http/https。
 
 ## 7. 视觉与交互规范
@@ -444,9 +474,11 @@ QA 会以这些 testid 编写端到端测试；如某个 testid 确实不合理�
   8. OPML 导出/导入；
   9. 设置（主题、字号、刷新间隔）、持久化刷新后仍生效；
   10. 弹窗页面（通过直接打开 `popup.html` 或扩展 action）核心操作；
-  11. 响应式（窄屏返回列表）与深色主题截图；
-  12. 无控制台错误 / 无未捕获异常。
-- 截图保存到 `docs/screenshots/`：`01-onboarding.png`、`02-reader-light.png`、`03-reader-dark.png`、`04-add-feed-modal.png`、`05-manage-feeds.png`、`06-settings.png`、`07-popup.png`、`08-mobile.png` 等（QA 负责，尽量 1440×900 或合适尺寸）。
+  11. 代码块语法高亮（highlight.js token、语言标签与颜色差异）；
+  12. 稍后阅读（popup 模拟活动文章页 → 默认未分组 / 选择分组保存 → 正文缓存 → 阅读器分组视图与移除确认）；
+  13. 响应式（窄屏返回列表）与深色主题截图；
+  14. 无控制台错误 / 无未捕获异常。
+- 截图保存到 `docs/screenshots/`：`01-onboarding.png`、`02-reader-light.png`、`03-reader-dark.png`、`04-add-feed-modal.png`、`05-manage-feeds.png`、`06-settings.png`、`07-popup.png`、`08-mobile.png`、`09-code-highlight.png`、`10-read-later.png` 等（QA 负责，尽量 1440×900 或合适尺寸）。
 - 最终验收由 lead 执行：`npm test`、`npm run test:e2e`、检查 git diff、README 完整性。
 
 ## 9. 已知环境注意事项

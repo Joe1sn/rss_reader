@@ -9,17 +9,27 @@
  *  - 弹窗直接作为普通扩展页面打开时也能正常工作（拿不到 http(s) 当前页时给友好提示）。
  */
 
-import { APP_VERSION, EVENT, MSG } from '../core/constants.js';
-import { getAllArticles, getFeeds, getMeta } from '../core/db.js';
+import {
+  APP_VERSION,
+  EVENT,
+  MSG,
+  READ_LATER_FEED_ID,
+  UNCATEGORIZED_ID,
+  UNCATEGORIZED_LABEL,
+} from '../core/constants.js';
+import { getAllArticles, getFeeds, getFolders, getMeta } from '../core/db.js';
 import { onBackgroundEvent, openReaderPage, sendToBackground } from '../core/messaging.js';
-import { computeCounts, sortArticles } from '../core/selectors.js';
+import { computeCounts, sortArticles, withReadLaterFeed } from '../core/selectors.js';
 import { getSettings, onSettingsChanged, saveSettings } from '../core/settings.js';
+import { fetchFullText } from '../core/fulltext.js';
 import {
   colorForString,
   formatDateTime,
   formatRelativeTime,
   getHostname,
   isHttpUrl,
+  normalizeUrl,
+  normalizeWhitespace,
   sleep,
 } from '../core/utils.js';
 import { icon } from './icons.js';
@@ -44,6 +54,7 @@ const EVENT_TOAST_SUPPRESS_MS = 2500;
 
 const state = {
   feeds: [],
+  folders: [],
   articles: [],
   unread: 0,
   starred: 0,
@@ -63,6 +74,22 @@ const state = {
   toastTimer: null,
   relativeTimer: null,
   unsubs: [],
+  /** 稍后阅读：当前标签页、目标分组与保存状态 */
+  later: {
+    loadingPage: true,
+    pageKey: '',
+    pageUrl: '',
+    pageTitle: '',
+    pageHost: '',
+    pageError: '',
+    folderId: UNCATEGORIZED_ID,
+    userPicked: false,
+    adding: false,
+    enriching: false,
+    savedArticleId: '',
+    savedFolderId: null,
+    savedHasFull: false,
+  },
 };
 
 const dom = {};
@@ -113,6 +140,13 @@ function cacheDom() {
   dom.themeIcon = document.getElementById('theme-icon');
   dom.settingsBtn = document.getElementById('settings-btn');
   dom.lastRefresh = document.getElementById('last-refresh');
+  dom.laterCard = document.getElementById('later-card');
+  dom.laterPageTitle = document.getElementById('later-page-title');
+  dom.laterPageHost = document.getElementById('later-page-host');
+  dom.laterFolder = document.getElementById('later-folder');
+  dom.laterAddBtn = document.getElementById('later-add-btn');
+  dom.laterAddLabel = document.getElementById('later-add-label');
+  dom.laterHint = document.getElementById('later-hint');
   dom.appVersion = document.getElementById('app-version');
   dom.toast = document.getElementById('toast');
   dom.toastIcon = document.getElementById('toast-icon');
@@ -171,6 +205,284 @@ function showToast(message, type = 'info') {
 /* 数据加载与渲染                                                      */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* 稍后阅读：当前标签页 → 选择分组 → 保存并在后台补全正文                                */
+/* ------------------------------------------------------------------ */
+
+function normalizeLaterFolder(raw) {
+  const value = String(raw || '').trim();
+  if (!value || value === UNCATEGORIZED_ID) return UNCATEGORIZED_ID;
+  return state.folders.some((folder) => folder.id === value) ? value : UNCATEGORIZED_ID;
+}
+
+function getLaterFolderName(folderId) {
+  if (!folderId || folderId === UNCATEGORIZED_ID) return UNCATEGORIZED_LABEL;
+  return state.folders.find((folder) => folder.id === folderId)?.name || UNCATEGORIZED_LABEL;
+}
+
+function findSavedLaterArticle() {
+  const pageUrl = state.later.pageUrl;
+  if (!pageUrl) return null;
+  return (
+    state.articles.find(
+      (article) =>
+        article?.feedId === READ_LATER_FEED_ID &&
+        normalizeUrl(article.link || '') === pageUrl,
+    ) || null
+  );
+}
+
+/** 用已加载的数据同步当前页面的保存状态；resetFolder 为 true 时把分组选择重置为默认（未分组或已保存分组）。 */
+function syncLaterSavedState({ resetFolder = false } = {}) {
+  const saved = findSavedLaterArticle();
+  const savedFolder = saved ? normalizeLaterFolder(saved.savedFolderId) : null;
+  state.later.savedArticleId = saved?.id || '';
+  state.later.savedFolderId = savedFolder;
+  state.later.savedHasFull = Boolean(saved?.fullContentHtml);
+  state.later.folderId = normalizeLaterFolder(state.later.folderId);
+  if (resetFolder || !state.later.userPicked) {
+    state.later.folderId = saved ? savedFolder : UNCATEGORIZED_ID;
+  }
+}
+
+/** 读取当前活动标签页（仅 http/https）。直接以页面方式打开 popup 时给出友好提示。 */
+async function refreshActivePage() {
+  if (state.later.adding || state.later.enriching) return;
+  let page;
+  try {
+    if (typeof chrome === 'undefined' || !chrome.tabs?.query) {
+      page = { url: '', title: '', host: '', error: '当前环境无法读取标签页地址' };
+    } else {
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+      const tab = Array.isArray(tabs) ? tabs[0] : null;
+      const rawUrl =
+        typeof tab?.url === 'string' && tab.url
+          ? tab.url
+          : typeof tab?.pendingUrl === 'string'
+            ? tab.pendingUrl
+            : '';
+      if (!isHttpUrl(rawUrl)) {
+        page = { url: '', title: '', host: '', error: '当前标签页不是可保存的网页（仅支持 http/https）' };
+      } else {
+        const normalized = normalizeUrl(rawUrl) || rawUrl;
+        const host = getHostname(normalized);
+        page = {
+          url: normalized,
+          title: normalizeWhitespace(tab?.title || '') || host || '当前页面',
+          host,
+          error: '',
+        };
+      }
+    }
+  } catch {
+    page = { url: '', title: '', host: '', error: '无法读取当前标签页地址，请切换到文章页面后重试' };
+  }
+
+  const key = page.url || `error:${page.error}`;
+  const changed = key !== state.later.pageKey;
+  state.later.loadingPage = false;
+  state.later.pageKey = key;
+  state.later.pageUrl = page.url;
+  state.later.pageTitle = page.title;
+  state.later.pageHost = page.host;
+  state.later.pageError = page.error;
+  if (changed) {
+    state.later.userPicked = false;
+    state.later.folderId = UNCATEGORIZED_ID;
+  }
+  syncLaterSavedState({ resetFolder: changed || !state.later.userPicked });
+  renderLaterCard();
+}
+
+function renderLaterCard() {
+  if (!dom.laterCard) return;
+  const later = state.later;
+  const hasPage = Boolean(later.pageUrl);
+  const folderId = normalizeLaterFolder(later.folderId);
+  const saved = Boolean(later.savedArticleId);
+  const sameFolder = saved && folderId === later.savedFolderId;
+  const busy = later.adding || later.enriching;
+
+  if (dom.laterPageTitle) {
+    let text;
+    if (later.loadingPage) text = '正在读取当前页面…';
+    else if (!hasPage) text = '当前页面不可保存';
+    else text = later.pageTitle || later.pageHost || '当前页面';
+    dom.laterPageTitle.textContent = text;
+    dom.laterPageTitle.title = hasPage ? later.pageTitle : later.pageError || '';
+    dom.laterPageTitle.classList.toggle('is-error', !later.loadingPage && !hasPage);
+  }
+  if (dom.laterPageHost) {
+    dom.laterPageHost.textContent = hasPage ? later.pageHost || '' : '';
+    dom.laterPageHost.hidden = !hasPage || !later.pageHost;
+  }
+
+  if (dom.laterFolder) {
+    const sorted = [...state.folders].sort(
+      (a, b) =>
+        (Number(a.order) || 0) - (Number(b.order) || 0) ||
+        String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN'),
+    );
+    const optionsKey = sorted.map((folder) => `${folder.id}\u0001${folder.name}`).join('\u0002');
+    if (dom.laterFolder.dataset.optionsKey !== optionsKey) {
+      dom.laterFolder.replaceChildren();
+      const addOption = (value, label) => {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = label;
+        dom.laterFolder.appendChild(option);
+      };
+      addOption(UNCATEGORIZED_ID, UNCATEGORIZED_LABEL);
+      for (const folder of sorted) addOption(folder.id, folder.name || '未命名分组');
+      dom.laterFolder.dataset.optionsKey = optionsKey;
+    }
+    if (dom.laterFolder.value !== folderId) dom.laterFolder.value = folderId;
+    dom.laterFolder.disabled = later.loadingPage || busy || !hasPage;
+  }
+
+  const canSave = !later.loadingPage && hasPage && !busy;
+  let label = '加入稍后阅读';
+  if (later.adding) label = '正在保存…';
+  else if (later.enriching) label = '保存正文…';
+  else if (saved && sameFolder) label = later.savedHasFull ? '已加入稍后阅读' : '保存正文';
+  else if (saved) label = '更新分组';
+  if (dom.laterAddLabel) dom.laterAddLabel.textContent = label;
+  if (dom.laterAddBtn) {
+    dom.laterAddBtn.disabled = !canSave || (saved && sameFolder && later.savedHasFull);
+    dom.laterAddBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
+    dom.laterAddBtn.dataset.state = saved ? (sameFolder ? 'saved' : 'move') : 'new';
+    dom.laterAddBtn.title = !hasPage
+      ? later.pageError || '当前标签页不可保存'
+      : saved && sameFolder && later.savedHasFull
+        ? '当前页面已在稍后阅读中'
+        : '';
+  }
+
+  let hint = '';
+  let hintKind = '';
+  if (later.loadingPage) {
+    hint = '正在读取当前页面…';
+  } else if (!hasPage) {
+    hint = later.pageError || '当前标签页不是可保存的网页（仅支持 http/https）。';
+    hintKind = 'error';
+  } else if (later.adding) {
+    hint = '正在保存到稍后阅读…';
+  } else if (later.enriching) {
+    hint = '已保存链接，正在提取正文快照…';
+  } else if (saved && sameFolder) {
+    const groupName = getLaterFolderName(folderId);
+    hint = later.savedHasFull
+      ? `已保存到「${groupName}」，正文已缓存，可离线阅读。`
+      : `已保存到「${groupName}」；正文将在打开文章时自动提取。`;
+  } else if (saved) {
+    hint = `当前保存在「${getLaterFolderName(later.savedFolderId)}」，点击「更新分组」移动到「${getLaterFolderName(folderId)}」。`;
+  } else if (hasPage) {
+    hint = '选择一个分组，把当前页面存起来稍后再看。';
+  } else {
+    hint = '在文章网页点击扩展图标即可保存当前页面。';
+  }
+  if (dom.laterHint) {
+    dom.laterHint.textContent = hint;
+    dom.laterHint.dataset.kind = hintKind;
+  }
+  dom.laterCard.dataset.state = later.loadingPage
+    ? 'loading'
+    : !hasPage
+      ? 'unavailable'
+      : saved
+        ? sameFolder
+          ? 'saved'
+          : 'move'
+        : 'ready';
+}
+
+/** 正文快照在后台补全；失败不影响链接已保存，阅读器打开时会自动提取。 */
+async function enrichLaterArticle(articleId, url) {
+  state.later.enriching = true;
+  renderLaterCard();
+  try {
+    const full = await fetchFullText(url, { timeoutMs: 12000 });
+    if (!full?.contentHtml) throw new Error('没有可保存的正文');
+    const enriched = await sendToBackground(MSG.ENRICH_READ_LATER, {
+      articleId,
+      title: full.title || '',
+      contentHtml: full.contentHtml,
+      contentText: full.contentText || '',
+      excerpt: full.excerpt || '',
+      byline: full.byline || '',
+      fetchedAt: Number(full.fetchedAt) || Date.now(),
+    });
+    if (state.later.pageUrl === url) {
+      state.later.savedHasFull = Boolean(enriched?.article?.fullContentHtml);
+      state.later.savedArticleId = enriched?.article?.id || articleId;
+      state.later.savedFolderId = normalizeLaterFolder(enriched?.article?.savedFolderId);
+      await loadData({ silent: true }).catch(() => {});
+    }
+  } catch {
+    // 提取失败：保留已保存的链接与标题，稍后在阅读器里自动重试
+  } finally {
+    state.later.enriching = false;
+    renderLaterCard();
+  }
+}
+
+async function handleAddReadLater() {
+  if (state.later.adding || state.later.enriching) return;
+  // 点击时再确认一次活动标签页，避免 popup 打开后切换了页面
+  await refreshActivePage();
+  const url = state.later.pageUrl;
+  if (!isHttpUrl(url)) {
+    showToast(state.later.pageError || '当前标签页不是可保存的网页（仅支持 http/https）', 'info');
+    return;
+  }
+  const folderId = normalizeLaterFolder(state.later.folderId);
+  const alreadySaved = Boolean(state.later.savedArticleId);
+  const previousFolder = state.later.savedFolderId;
+  if (alreadySaved && folderId === previousFolder && state.later.savedHasFull) {
+    showToast('当前页面已在稍后阅读中', 'info');
+    return;
+  }
+
+  const title = state.later.pageTitle || getHostname(url) || '稍后阅读';
+  state.later.adding = true;
+  renderLaterCard();
+  let result;
+  try {
+    result = await sendToBackground(MSG.ADD_READ_LATER, { url, title, folderId });
+  } catch (error) {
+    state.later.adding = false;
+    renderLaterCard();
+    showToast(`加入稍后阅读失败：${error?.message || '请稍后重试'}`, 'error');
+    return;
+  }
+
+  state.later.adding = false;
+  state.later.userPicked = true;
+  state.later.savedArticleId = result?.article?.id || '';
+  state.later.savedFolderId = normalizeLaterFolder(result?.article?.savedFolderId);
+  state.later.savedHasFull = Boolean(result?.article?.fullContentHtml);
+  state.later.folderId = normalizeLaterFolder(result?.article?.savedFolderId);
+  await loadData({ silent: true }).catch(() => {});
+  renderLaterCard();
+
+  const groupName = getLaterFolderName(state.later.folderId);
+  if (!result?.alreadyExists) showToast(`已加入稍后阅读 · ${groupName}`, 'success');
+  else if (alreadySaved && previousFolder !== state.later.savedFolderId) {
+    showToast(`已更新分组：${groupName}`, 'success');
+  }
+
+  if (state.later.savedArticleId && !state.later.savedHasFull) {
+    await enrichLaterArticle(state.later.savedArticleId, url);
+  }
+}
+
+function handleLaterFolderChange() {
+  if (!dom.laterFolder) return;
+  state.later.folderId = normalizeLaterFolder(dom.laterFolder.value);
+  state.later.userPicked = true;
+  renderLaterCard();
+}
+
 async function loadData({ silent = false } = {}) {
   state.lastLoadAt = Date.now();
   if (!silent) {
@@ -179,17 +491,19 @@ async function loadData({ silent = false } = {}) {
     render();
   }
   try {
-    const [feeds, articles, lastRefreshAt] = await Promise.all([
+    const [feeds, folders, articles, lastRefreshAt] = await Promise.all([
       getFeeds(),
+      getFolders(),
       getAllArticles(),
       getMeta('lastRefreshAt').catch(() => 0),
     ]);
-    const counts = computeCounts(feeds, articles);
+    const counts = computeCounts(feeds, articles, folders);
     const unreadArticles = sortArticles(
       articles.filter((article) => article && !article.read && article.id),
       'newest',
     );
     state.feeds = feeds;
+    state.folders = Array.isArray(folders) ? folders : [];
     state.articles = articles;
     state.unread = counts.unread;
     state.starred = counts.starred;
@@ -198,6 +512,8 @@ async function loadData({ silent = false } = {}) {
     state.lastRefreshAt = Math.max(state.lastRefreshAt, Number(lastRefreshAt) || 0);
     state.loadError = '';
     state.loading = false;
+    // 数据加载完成后同步“当前页是否已保存 / 所在分组”，用户手动选过分组时不覆盖
+    syncLaterSavedState({ resetFolder: !state.later.userPicked });
     render();
   } catch (error) {
     state.loading = false;
@@ -208,6 +524,7 @@ async function loadData({ silent = false } = {}) {
 
 function render() {
   renderStats();
+  renderLaterCard();
   renderList();
   renderRefreshButton();
   renderLastRefresh();
@@ -233,8 +550,8 @@ function renderList() {
   }
 
   list.removeAttribute('aria-busy');
-  const hasItems =
-    !state.loadError && state.feeds.length > 0 && state.recent.length > 0;
+  // 稍后阅读的文章同样进入“最近未读”，即使尚未订阅任何 RSS 源也应展示
+  const hasItems = !state.loadError && state.recent.length > 0;
 
   if (!hasItems) {
     list.hidden = true;
@@ -247,7 +564,7 @@ function renderList() {
   if (dom.empty) dom.empty.hidden = true;
   if (dom.viewAllBtn) dom.viewAllBtn.hidden = false;
 
-  const feedMap = new Map(state.feeds.map((feed) => [feed.id, feed]));
+  const feedMap = new Map(withReadLaterFeed(state.feeds, state.articles).map((feed) => [feed.id, feed]));
   const fragment = document.createDocumentFragment();
   for (const article of state.recent) {
     fragment.append(buildArticleRow(article, feedMap));
@@ -354,6 +671,7 @@ function renderEmpty() {
   el.hidden = false;
   el.className = 'empty';
 
+  const savedCount = state.articles.filter((article) => article?.feedId === READ_LATER_FEED_ID).length;
   let config;
   if (state.loadError) {
     config = {
@@ -371,7 +689,7 @@ function renderEmpty() {
         },
       ],
     };
-  } else if (!state.feeds.length) {
+  } else if (!state.feeds.length && !savedCount) {
     config = {
       variant: 'no-feeds',
       icon: 'rss',
@@ -420,7 +738,9 @@ function renderEmpty() {
       variant: 'all-read',
       icon: 'check-check',
       title: '今天的文章都读完了',
-      text: `已订阅 ${state.feeds.length} 个源，共 ${state.total} 篇文章。去阅读器看看收藏，或者等下一次更新。`,
+      text: state.feeds.length
+        ? `已订阅 ${state.feeds.length} 个源，共 ${state.total} 篇文章。去阅读器看看收藏，或者等下一次更新。`
+        : `稍后阅读里有 ${savedCount} 篇已读文章。去阅读器再翻翻，或者保存新的网页稍后再看。`,
       actions: [
         {
           label: '打开阅读器',
@@ -428,6 +748,17 @@ function renderEmpty() {
           testid: 'popup-empty-open-btn',
           onClick: () => openReader(''),
         },
+        ...(savedCount > 0
+          ? [
+              {
+                label: '查看稍后阅读',
+                iconName: 'bookmark',
+                variant: 'secondary',
+                testid: 'popup-empty-later-btn',
+                onClick: () => openReader('?view=read_later'),
+              },
+            ]
+          : []),
         ...(state.starred > 0
           ? [
               {
@@ -751,6 +1082,8 @@ function handleBackgroundEvent(message) {
 function handlePageResume() {
   if (document.visibilityState === 'hidden') return;
   if (state.loading || state.manualRefreshing) return;
+  // 窗口重新获得焦点时刷新当前标签页（例如以普通页面方式打开 popup 调试），再按需重读数据
+  void refreshActivePage().catch(() => {});
   if (Date.now() - state.lastLoadAt < 800) return;
   void loadData({ silent: true }).catch(() => {});
 }
@@ -773,6 +1106,10 @@ function bindEvents() {
   });
   dom.subscribeTabBtn?.addEventListener('click', () => {
     void handleSubscribeTab().catch(() => {});
+  });
+  dom.laterFolder?.addEventListener('change', handleLaterFolderChange);
+  dom.laterAddBtn?.addEventListener('click', () => {
+    void handleAddReadLater().catch(() => {});
   });
   dom.themeBtn?.addEventListener('click', () => {
     void handleThemeClick().catch(() => {});
@@ -823,7 +1160,7 @@ async function init() {
   render();
   startRelativeTimer();
 
-  await Promise.allSettled([loadData(), initRefreshState(), initTheme()]);
+  await Promise.allSettled([loadData(), initRefreshState(), initTheme(), refreshActivePage()]);
 }
 
 if (document.readyState === 'loading') {

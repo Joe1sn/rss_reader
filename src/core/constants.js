@@ -25,6 +25,10 @@ export const CONTEXT_MENU_ID = 'shiguang-subscribe-page';
 export const UNCATEGORIZED_ID = '__uncategorized__';
 export const UNCATEGORIZED_LABEL = '未分组';
 
+/** 稍后阅读内置订阅源 ID：只存在于页面内存，不写入 feeds 表，也不参与刷新 / OPML。 */
+export const READ_LATER_FEED_ID = '__read_later__';
+export const READ_LATER_TITLE = '稍后阅读';
+
 /** 每次抓取最多处理的最新文章数，避免异常源一次写入上万条。 */
 export const MAX_ITEMS_PER_FETCH = 100;
 export const FETCH_TIMEOUT_MS = 20000;
@@ -66,6 +70,7 @@ export const VIEWS = Object.freeze({
   UNREAD: 'unread',
   STARRED: 'starred',
   READ: 'read',
+  READ_LATER: 'read_later',
 });
 
 export const VIEW_META = Object.freeze({
@@ -73,6 +78,11 @@ export const VIEW_META = Object.freeze({
   unread: { label: '未读', emptyTitle: '全部读完了', emptyHint: '去添加一些新的订阅，或者到「全部文章」里重温旧文。' },
   starred: { label: '收藏', emptyTitle: '还没有收藏', emptyHint: '读到喜欢的文章时，点一下星标，它就会留在这里。' },
   read: { label: '已读', emptyTitle: '还没有已读文章', emptyHint: '读完的文章会归档在这里。' },
+  read_later: {
+    label: '稍后阅读',
+    emptyTitle: '还没有稍后阅读的文章',
+    emptyHint: '在文章网页点击浏览器工具栏的拾光 RSS 图标，选择分组后「加入稍后阅读」，文章就会出现在这里。',
+  },
 });
 
 /** 后台与页面之间的消息类型。 */
@@ -86,6 +96,9 @@ export const MSG = Object.freeze({
   SYNC_BADGE: 'syncBadge',
   GET_REFRESH_STATE: 'getRefreshState',
   OPEN_READER: 'openReader',
+  ADD_READ_LATER: 'addReadLater',
+  ENRICH_READ_LATER: 'enrichReadLater',
+  REMOVE_READ_LATER: 'removeReadLater',
 });
 
 /** 后台广播给所有扩展页面的事件。 */
